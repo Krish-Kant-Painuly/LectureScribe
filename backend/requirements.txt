@@ -8,6 +8,7 @@ pydantic>=2.7.0
 pydantic-settings>=2.3.0
 structlog>=24.1.0
 httpx>=0.27.0
+yt-dlp>=2025.1.15
 
 # Transcription. Pulls in ctranslate2, tokenizers, onnxruntime (for VAD) and av.
 # CPU-only wheels, no CUDA needed.

@@ -13,8 +13,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app import audio, storage
-from app.api import downloads, health, jobs as jobs_api, upload
+from app import audio, database, storage
+from app.api import auth as auth_api, downloads, health, jobs as jobs_api, upload, youtube
 from app.config import settings
 from app.errors import AppError
 from app.jobs import job_manager
@@ -28,6 +28,7 @@ log = get_logger("main")
 async def lifespan(app: FastAPI):
     job_manager.startup()
     storage.ensure_roots()
+    database.initialize()
     ffmpeg_ok = audio.ffmpeg_available()
     reaped = job_manager.reap_interrupted_jobs()
 
@@ -72,16 +73,26 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
-        allow_credentials=False,
+        allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
         expose_headers=["Content-Disposition", "Content-Range", "Accept-Ranges"],
     )
 
     app.include_router(health.router)
+    app.include_router(auth_api.router)
     app.include_router(upload.router)
+    app.include_router(youtube.router)
     app.include_router(jobs_api.router)
     app.include_router(downloads.router)
+
+    @app.middleware("http")
+    async def check_mutation_origin(request: Request, call_next):
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            origin = request.headers.get("origin")
+            if origin and origin.rstrip("/") not in {item.rstrip("/") for item in settings.cors_origins}:
+                return JSONResponse(status_code=403, content={"error": {"code": "INVALID_ORIGIN", "message": "This request origin is not allowed.", "details": {}}})
+        return await call_next(request)
 
     @app.exception_handler(AppError)
     async def handle_app_error(request: Request, exc: AppError) -> JSONResponse:

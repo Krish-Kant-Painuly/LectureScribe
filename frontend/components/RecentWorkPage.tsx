@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Clock3, ChevronRight, FileText, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { Clock3, ChevronRight, FileText, MoreHorizontal, Pencil, Trash2, UserRound } from "lucide-react";
 import { HistoryItem } from "../lib/types";
 
 function relative(iso: string) {
@@ -16,6 +16,8 @@ export function RecentWorkPage({
   onSelect,
   onDelete,
   onRename,
+  signedIn,
+  onSignIn,
 }: {
   items: HistoryItem[];
   selected?: string;
@@ -23,6 +25,8 @@ export function RecentWorkPage({
   onSelect: (item: HistoryItem) => void;
   onDelete: (item: HistoryItem) => void;
   onRename: (item: HistoryItem) => void;
+  signedIn: boolean;
+  onSignIn: () => void;
 }) {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
 
@@ -32,12 +36,14 @@ export function RecentWorkPage({
       <div className="recent-page-heading">
         <div>
           <h1>Recent Work</h1>
-          <p>Open a recording to return to its transcript, notes, and summary.</p>
+          <p>{signedIn ? "Open a recording to return to its transcript, notes, and summary." : "Sign in to see your saved recordings, transcripts, notes, and summaries."}</p>
         </div>
-        <span className="recent-page-count">{items.length} recordings</span>
+        {signedIn && <span className="recent-page-count">{items.length} recordings</span>}
       </div>
 
-      {items.length === 0 ? (
+      {!signedIn ? (
+        <div className="recent-page-empty signed-out-library"><UserRound size={24} /><h2>Sign in to view your library</h2><p>Your recordings are saved to your account. Sign in to see your recent work.</p><button className="primary-button" type="button" onClick={onSignIn}>Sign in</button></div>
+      ) : items.length === 0 ? (
         <div className="recent-page-empty"><Clock3 size={23} /><p>Your recordings will appear here after you transcribe them.</p></div>
       ) : (
         <div className="recent-page-list">

@@ -29,6 +29,24 @@ class InvalidUpload(AppError):
     message = "That file type is not supported."
 
 
+class InvalidYouTubeURL(AppError):
+    code = "INVALID_YOUTUBE_URL"
+    http_status = 400
+    message = "Enter a valid YouTube video URL."
+
+
+class YouTubeCaptionsUnavailable(AppError):
+    code = "YOUTUBE_CAPTIONS_UNAVAILABLE"
+    http_status = 422
+    message = "We couldn't create a transcript for this video. Try another public YouTube video."
+
+
+class YouTubeDownloaderUnavailable(AppError):
+    code = "YOUTUBE_DOWNLOADER_UNAVAILABLE"
+    http_status = 503
+    message = "YouTube transcription is unavailable right now. Please try again later."
+
+
 class UploadTooLarge(AppError):
     code = "UPLOAD_TOO_LARGE"
     http_status = 413
@@ -99,3 +117,27 @@ class AlreadyRunning(AppError):
     code = "ALREADY_RUNNING"
     http_status = 409
     message = "That is already being generated. Hang tight."
+
+
+class AuthenticationRequired(AppError):
+    code = "AUTHENTICATION_REQUIRED"
+    http_status = 401
+    message = "Sign in to continue."
+
+
+class AccountConflict(AppError):
+    code = "ACCOUNT_ALREADY_EXISTS"
+    http_status = 409
+    message = "An account with this email already exists."
+
+
+class InvalidCredentials(AppError):
+    code = "INVALID_CREDENTIALS"
+    http_status = 401
+    message = "The email or password is incorrect."
+
+
+class LoginRateLimited(AppError):
+    code = "LOGIN_RATE_LIMITED"
+    http_status = 429
+    message = "Too many unsuccessful sign-in attempts. Wait 15 minutes and try again."

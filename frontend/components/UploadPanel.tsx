@@ -3,11 +3,11 @@ import { useRef, useState } from "react";
 import { FileVideo, FileAudio, UploadCloud, X, ArrowUpRight } from "lucide-react";
 
 const formats = ["MP4", "MKV", "MOV", "WEBM", "MP3", "WAV", "M4A"];
-export function UploadPanel({ onUpload, disabled }: { onUpload: (file: File) => void; disabled?: boolean }) {
+export function UploadPanel({ onUpload, onAuthRequired, authenticated, disabled }: { onUpload: (file: File) => void; onAuthRequired: () => void; authenticated: boolean; disabled?: boolean }) {
   const inputRef = useRef<HTMLInputElement>(null); const [dragging, setDragging] = useState(false); const [picked, setPicked] = useState<File | null>(null);
   const accept = ".mp4,.mkv,.mov,.webm,.avi,.mp3,.wav,.m4a,.flac,.ogg";
-  const choose = (file?: File) => { if (!file) return; setPicked(file); };
-  const submit = () => { if (picked) onUpload(picked); };
+  const choose = (file?: File) => { if (!file) return; if (!authenticated) { onAuthRequired(); return; } setPicked(file); };
+  const submit = () => { if (!authenticated) { onAuthRequired(); return; } if (picked) onUpload(picked); };
   return <section id="upload-panel" className={`upload-panel ${dragging ? "dragging" : ""}`} onDragOver={e => {e.preventDefault(); setDragging(true)}} onDragLeave={() => setDragging(false)} onDrop={e => {e.preventDefault(); setDragging(false); choose(e.dataTransfer.files?.[0])}}>
     <input ref={inputRef} type="file" accept={accept} hidden onChange={e => choose(e.target.files?.[0])} />
     {!picked ? <>

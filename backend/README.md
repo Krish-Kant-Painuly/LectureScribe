@@ -136,6 +136,7 @@ physical core count) and set `WHISPER_LANGUAGE=en` to skip language detection.
 |---|---|---|
 | GET | `/health` | Backend, FFmpeg and AI readiness. No model load. |
 | POST | `/api/upload` | Multipart field `file`. Returns `202` with a `job_id`. |
+| POST | `/api/youtube` | JSON body `{"url":"https://youtu.be/..."}`. Returns `202` with a `job_id`; retrieves existing YouTube captions via yt-dlp (no audio/video download). |
 | GET | `/api/jobs` | Recent jobs, newest first. |
 | GET | `/api/jobs/{id}` | Full job status. Poll this. |
 | GET | `/api/jobs/{id}/transcript` | Structured transcript with word timings. |
@@ -158,6 +159,12 @@ Every error uses one shape, with a stable `code` your frontend can branch on:
 
 `progress` during `transcribing` is measured from real segment timings against
 total duration, not invented.
+
+YouTube jobs use existing creator-provided captions when available, then fall
+back to auto-generated captions. Caption timestamps become the transcript
+segments directly; Whisper is not run for these jobs. If yt-dlp cannot retrieve
+a caption track, the job fails with `YOUTUBE_CAPTIONS_UNAVAILABLE`. The backend
+does not download YouTube video or audio.
 
 ### Why notes and summary are separate
 
@@ -194,8 +201,18 @@ backend/data/jobs/<job_id>/
   status.json       source of truth for this job
 ```
 
-No database. Job folders are the database, and you can open them in Explorer,
-which is a genuine debugging advantage at this size.
+The SQLite database at `backend/data/lecturescribe.sqlite3` stores account
+records, hashed sessions, and the owner of each job. Passwords are stored as
+PBKDF2-SHA256 hashes; browser sessions use random HttpOnly cookies whose
+digests are stored in SQLite. Media and generated artifacts remain in job
+folders so large files are not placed in the database. The first account
+created claims existing unowned local job folders once, preserving prior work.
+
+All job APIs require a signed-in session and check ownership, including media
+streaming and downloads. For HTTPS hosting, set `AUTH_COOKIE_SECURE=true` and
+configure `CORS_ORIGINS` to the exact frontend origin. The current setup is
+designed for this single backend instance; accounts and files are not synced
+between separate installations.
 
 Safety: job IDs are server-generated 128-bit hex and validated against a strict
 pattern. Your filename is used only for its extension and for display, never as
@@ -226,6 +243,8 @@ deterministic and testing it would be theatre.
 | Symptom | Fix |
 |---|---|
 | `/health` shows `ffmpeg: false` | FFmpeg is not on PATH. Reopen your terminal, or set full paths in `.env`. |
+| Sign-in returns an origin error | Add the exact frontend URL to `CORS_ORIGINS` in `.env`, then restart the backend. |
+| Browser keeps asking you to sign in | Open the frontend and API with the same host name (`localhost` or `127.0.0.1`) and sign in again. |
 | Job fails at `extracting_audio` | Corrupt file, or no audio track. Try another recording. |
 | First upload hangs for minutes | Whisper is downloading weights. Watch the terminal. One time only. |
 | `Could not load the transcription model` | No internet for the first download, or too little RAM. Try `WHISPER_MODEL=base`. |

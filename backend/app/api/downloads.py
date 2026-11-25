@@ -9,10 +9,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from app import storage
+from app.api.jobs import _require_owner
+from app.api.auth import current_user
 from app.errors import ArtifactNotFound, JobNotComplete
 from app.logging import get_logger
 
@@ -44,8 +46,8 @@ def _safe_stem(filename: str) -> str:
 
 
 @router.get("/{job_id}/download/{kind}")
-def download(job_id: str, kind: str) -> FileResponse:
-    storage.validate_job_id(job_id)
+def download(job_id: str, kind: str, user: dict = Depends(current_user)) -> FileResponse:
+    _require_owner(job_id, user)
     filename, media_type, suffix = storage.artifact_meta(kind)
     path = storage.artifact_path(job_id, kind)
 
@@ -62,13 +64,13 @@ def download(job_id: str, kind: str) -> FileResponse:
 
 
 @router.get("/{job_id}/media")
-def stream_media(job_id: str, request: Request) -> Response:
+def stream_media(job_id: str, request: Request, user: dict = Depends(current_user)) -> Response:
     """Serve the preserved original with HTTP range support.
 
     Range support is what makes the player seekable, which is what makes the
     click-a-line-to-jump-there transcript work.
     """
-    storage.validate_job_id(job_id)
+    _require_owner(job_id, user)
     path = storage.media_path(job_id)
     file_size = path.stat().st_size
     media_type = MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")

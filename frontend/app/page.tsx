@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { BookOpen, CheckCircle2, Command, Info, PanelLeftClose, PanelLeftOpen, ShieldCheck, X } from "lucide-react";
+import { BookOpen, CheckCircle2, Command, Info, PanelLeftClose, PanelLeftOpen, ShieldCheck } from "lucide-react";
 
 import { AppSidebar, type AppView } from "../components/AppSidebar";
 import { FailedWorkspace, ProcessingWorkspace, ResultWorkspace } from "../components/ResultWorkspace";
@@ -9,29 +9,109 @@ import { HomeLanding } from "../components/HomeLanding";
 import { RecentWorkPage } from "../components/RecentWorkPage";
 import { SignInDialog } from "../components/SignInDialog";
 import { UploadPanel } from "../components/UploadPanel";
+import { YouTubeIntake } from "../components/YouTubeIntake";
 import { api } from "../lib/api";
-import { HistoryItem, JobStatus, Transcript } from "../lib/types";
+import { Account, HistoryItem, JobStatus, Transcript } from "../lib/types";
 
 export default function Home() {
   const [job, setJob] = useState<JobStatus | null>(null);
   const [transcript, setTranscript] = useState<Transcript | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ message: string; kind: "success" | "error" } | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [activeView, setActiveView] = useState<AppView>("home");
   const [signInOpen, setSignInOpen] = useState(false);
+  const [account, setAccount] = useState<Account | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+
+  const showNotice = useCallback((message: string, kind: "success" | "error" = "success") => {
+    setNotice({ message, kind });
+  }, []);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 7000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   const loadHistory = useCallback(() => {
+    if (!account) { setHistory([]); return; }
     api.history().then((response) => setHistory(response.jobs)).catch(() => undefined);
-  }, []);
+  }, [account]);
 
   const loadJob = useCallback((id: string) => {
-    api.status(id).then(setJob).catch((error) => setNotice(error.message));
+    api.status(id).then(setJob).catch((error) => showNotice(error.message, "error"));
     api.transcript(id).then(setTranscript).catch(() => setTranscript(null));
+  }, [showNotice]);
+
+  const navigate = useCallback((view: AppView, jobId?: string, replace = false) => {
+    setActiveView(view);
+    const url = new URL(window.location.href);
+    if (view === "home") {
+      url.searchParams.delete("view");
+      url.searchParams.delete("jobId");
+    } else {
+      url.searchParams.set("view", view);
+      if (view === "video" && jobId) url.searchParams.set("jobId", jobId);
+      else url.searchParams.delete("jobId");
+    }
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl !== currentUrl) {
+      const method = replace ? "replaceState" : "pushState";
+      window.history[method]({ ...window.history.state, lectureScribeView: view, lectureScribeJobId: jobId }, "", nextUrl);
+    }
+    setNotice(null);
+    if (view === "recent") loadHistory();
+    if (view === "video" && jobId) loadJob(jobId);
+    if (view !== "video" || !jobId) {
+      setJob(null);
+      setTranscript(null);
+    }
+  }, [loadHistory, loadJob]);
+
+  const syncFromBrowserHistory = useCallback(() => {
+    const params = new URLSearchParams(window.location.search);
+    const requestedView = params.get("view");
+    const view: AppView = requestedView === "video" || requestedView === "youtube" || requestedView === "recent" ? requestedView : "home";
+    const jobId = view === "video" ? params.get("jobId") : null;
+    setActiveView(view);
+    setNotice(null);
+    if (view === "recent") loadHistory();
+    if (jobId && authReady) {
+      if (account) loadJob(jobId);
+      else setSignInOpen(true);
+    }
+    else if (view !== "video" || !jobId) {
+      setJob(null);
+      setTranscript(null);
+    }
+  }, [account, authReady, loadHistory, loadJob]);
+
+  useEffect(() => {
+    api.me().then(setAccount).catch(() => { setAccount(null); setHistory([]); }).finally(() => setAuthReady(true));
   }, []);
 
-  useEffect(() => { loadHistory(); }, [loadHistory]);
+  useEffect(() => { if (account) loadHistory(); }, [account, loadHistory]);
+
+  const handleAuthenticated = (nextAccount: Account) => {
+    setAccount(nextAccount);
+    setSignInOpen(false);
+    api.history().then((response) => setHistory(response.jobs)).catch(() => setHistory([]));
+    const params = new URLSearchParams(window.location.search);
+    const selectedJob = params.get("jobId");
+    if (selectedJob) loadJob(selectedJob);
+  };
+
+  const signOut = async () => {
+    try { await api.logout(); } catch { /* Clear local account state even if the session already expired. */ }
+    setAccount(null);
+    setHistory([]);
+    setJob(null);
+    setTranscript(null);
+    navigate("home", undefined, true);
+  };
 
   useEffect(() => {
     if (window.matchMedia("(max-width: 900px)").matches) setSidebarOpen(false);
@@ -46,13 +126,14 @@ export default function Home() {
           api.transcript(job.job_id).then(setTranscript);
           loadHistory();
         }
-      }).catch((error) => setNotice(error.message));
+      }).catch((error) => showNotice(error.message, "error"));
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [job, loadHistory]);
+  }, [job, loadHistory, showNotice]);
 
   const upload = async (file: File) => {
-    setNotice("");
+    if (!account) { setSignInOpen(true); return; }
+    setNotice(null);
     try {
       const created = await api.upload(file);
       setJob({
@@ -77,16 +158,52 @@ export default function Home() {
         updated_at: new Date().toISOString(),
       });
       setTranscript(null);
+      navigate("video", created.job_id, true);
       loadHistory();
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Upload failed");
+      showNotice(error instanceof Error ? error.message : "Upload failed", "error");
     }
+  };
+
+  const startYoutube = async (url: string) => {
+    if (!account) { setSignInOpen(true); return; }
+    setNotice(null);
+    const created = await api.youtube(url);
+    navigate("video", created.job_id);
+    const now = new Date().toISOString();
+    setJob({
+      version: 2,
+      job_id: created.job_id,
+      state: "queued",
+      progress: 3,
+      message: "Preparing YouTube transcript",
+      filename: created.filename,
+      source_type: "youtube",
+      youtube_video_id: created.youtube_video_id,
+      media_ext: "",
+      size_bytes: 0,
+      created_at: now,
+      updated_at: now,
+      artifacts: { txt: false, srt: false, json: false, notes: false, summary: false },
+      stages: {
+        audio: { status: "idle" },
+        transcription: { status: "pending" },
+        artifacts: { status: "pending" },
+        notes: { status: "idle" },
+        summary: { status: "idle" },
+      },
+      warnings: [],
+    });
+    setTranscript(null);
+    loadHistory();
+    loadJob(created.job_id);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const reset = () => {
     setJob(null);
     setTranscript(null);
-    setNotice("");
+    setNotice(null);
     loadHistory();
   };
 
@@ -98,15 +215,16 @@ export default function Home() {
       setTranscript(null);
     }
     setDeletingId(jobId);
-    setNotice("");
+    setNotice(null);
     try {
       if (wasOpen) await new Promise<void>((resolve) => window.setTimeout(resolve, 50));
       await api.deleteJob(jobId);
       setHistory((items) => items.filter((item) => item.job_id !== jobId));
-      setNotice(`Deleted ${filename}.`);
+      if (wasOpen) navigate("video", undefined, true);
+      showNotice(`Deleted ${filename}.`);
       loadHistory();
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not delete this recording.");
+      showNotice(error instanceof Error ? error.message : "Could not delete this recording.", "error");
     } finally {
       setDeletingId(null);
     }
@@ -122,15 +240,15 @@ export default function Home() {
       const updated = await api.renameJob(item.job_id, name);
       setHistory((items) => items.map((existing) => existing.job_id === item.job_id ? { ...existing, filename: updated.filename } : existing));
       if (job?.job_id === item.job_id) setJob(updated);
-      setNotice("Recording renamed.");
+      showNotice("Recording renamed.");
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not rename this recording.");
+      showNotice(error instanceof Error ? error.message : "Could not rename this recording.", "error");
     }
   };
 
   const startTranscribing = () => {
     if (job) reset();
-    setActiveView("video");
+    navigate("video");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -143,7 +261,7 @@ export default function Home() {
       deleting={deletingId === job.job_id}
     />
   ) : job?.state === "failed" ? (
-    <FailedWorkspace job={job} onReset={reset} />
+    <FailedWorkspace job={job} onReset={() => { reset(); navigate(job.source_type === "youtube" ? "youtube" : "video"); }} />
   ) : job ? (
     <ProcessingWorkspace job={job} />
   ) : (
@@ -152,9 +270,9 @@ export default function Home() {
         <div className="eyebrow">A QUIETER WAY TO STUDY</div>
         <h1>Make your lectures<br /><em>legible.</em></h1>
         <p>Drop in a recording. Get the words, the structure and the bits worth remembering.</p>
-        <div className="hero-proof"><span><ShieldCheck size={16} /> Runs locally</span><span><CheckCircle2 size={16} /> No account needed</span></div>
+        <div className="hero-proof"><span><ShieldCheck size={16} /> Your work stays private</span><span><CheckCircle2 size={16} /> Sign in to save recordings</span></div>
       </div>
-      <UploadPanel onUpload={upload} />
+      <UploadPanel onUpload={upload} authenticated={Boolean(account)} onAuthRequired={() => setSignInOpen(true)} />
       <div className="feature-row">
         <div><BookOpen size={18} /><strong>Transcript first</strong><span>Readable, timestamped, downloadable.</span></div>
         <div><Command size={18} /><strong>Study on demand</strong><span>Notes and summary when you ask.</span></div>
@@ -163,27 +281,29 @@ export default function Home() {
     </div>
   );
 
+  useEffect(() => {
+    syncFromBrowserHistory();
+    window.addEventListener("popstate", syncFromBrowserHistory);
+    return () => window.removeEventListener("popstate", syncFromBrowserHistory);
+  }, [syncFromBrowserHistory]);
+
   const currentView = activeView === "home" ? (
-    <HomeLanding onStart={startTranscribing} onYoutube={() => setActiveView("youtube")} />
+    <HomeLanding onStart={startTranscribing} onYoutube={() => navigate("youtube")} />
   ) : activeView === "video" ? (
     transcriptionView
   ) : activeView === "recent" ? (
     <RecentWorkPage
       items={history}
+      signedIn={Boolean(account)}
+      onSignIn={() => setSignInOpen(true)}
       selected={job?.job_id}
       deletingId={deletingId}
-      onSelect={(item) => { setActiveView("video"); loadJob(item.job_id); }}
+      onSelect={(item) => navigate("video", item.job_id)}
       onDelete={deleteRecording}
       onRename={renameRecording}
     />
   ) : (
-    <div className="tool-placeholder">
-      <div className="placeholder-icon"><span className="youtube-placeholder-mark">▶</span></div>
-      <div className="eyebrow">COMING SOON</div>
-      <h1>YouTube Video to Text</h1>
-      <p>Paste a YouTube link here in a future update. For now, use Video to Text to upload a recording from your device.</p>
-      <button className="primary-button" onClick={() => setActiveView("video")}>Go to Video to Text</button>
-    </div>
+    <YouTubeIntake onSubmit={startYoutube} authenticated={Boolean(account)} onAuthRequired={() => setSignInOpen(true)} />
   );
 
   const toggleSidebar = () => setSidebarOpen((open) => !open);
@@ -194,11 +314,10 @@ export default function Home() {
         open={sidebarOpen}
         activeView={activeView}
         onToggle={toggleSidebar}
-        onNavigate={(view) => {
-          setActiveView(view);
-          if (view === "recent") loadHistory();
-        }}
+        onNavigate={(view) => navigate(view)}
         onSignIn={() => setSignInOpen(true)}
+        account={account}
+        onSignOut={signOut}
       />
       <header className={`topbar ${sidebarOpen ? "sidebar-open" : "sidebar-collapsed"}`}>
         <button className="mobile-sidebar-toggle" type="button" aria-label={sidebarOpen ? "Close side panel" : "Open side panel"} onClick={toggleSidebar}>
@@ -208,8 +327,13 @@ export default function Home() {
       </header>
       <div className={`app-layout ${sidebarOpen ? "sidebar-open" : "sidebar-collapsed"}`}>
         <button className="sidebar-scrim" aria-label="Close side panel" onClick={() => setSidebarOpen(false)} />
-        <section className="main-stage">
-          {notice && <div className="notice"><Info size={16} />{notice}<button onClick={() => setNotice("")}><X size={15} /></button></div>}
+        <section className={`main-stage ${job?.state === "completed" ? "result-stage" : ""}`}>
+          {notice && (
+            <div className={`notice ${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"} aria-live="polite">
+              {notice.kind === "success" ? <CheckCircle2 size={17} /> : <Info size={17} />}
+              <span>{notice.message}</span>
+            </div>
+          )}
           {currentView}
         </section>
       </div>
@@ -218,7 +342,7 @@ export default function Home() {
         <span>Built for thoughtful learning.</span>
         <span>Made for the long haul.</span>
       </footer>
-      <SignInDialog open={signInOpen} onClose={() => setSignInOpen(false)} />
+      <SignInDialog open={signInOpen} onClose={() => setSignInOpen(false)} onAuthenticated={handleAuthenticated} />
     </main>
   );
 }

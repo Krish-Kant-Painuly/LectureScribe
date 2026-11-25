@@ -15,7 +15,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import BinaryIO
 
-from app import audio, storage, transcription, transcripts
+from app import audio, database, storage, transcription, transcripts
 from app.config import settings
 from app.errors import (
     AlreadyRunning,
@@ -28,6 +28,7 @@ from app.errors import (
 from app.generation import GENERATORS
 from app.logging import get_logger
 from app.schemas import Artifacts, ErrorInfo, JobStatus, Stages, TranscriptionResult
+from app.youtube import fetch_youtube_captions
 
 log = get_logger("jobs")
 
@@ -126,7 +127,7 @@ class JobManager:
             raise InvalidUpload(f"{extension} files are not supported. Try one of: {allowed}")
         return extension
 
-    def create_job(self, filename: str, stream: BinaryIO) -> JobStatus:
+    def create_job(self, filename: str, stream: BinaryIO, owner_id: int | None = None) -> JobStatus:
         extension = self.validate_filename(filename)
         job_id = storage.new_job_id()
         storage.job_dir(job_id, create=True)
@@ -152,9 +153,39 @@ class JobManager:
         status.stages.transcription.status = "pending"
         status.stages.artifacts.status = "pending"
         storage.write_status(status)
+        if owner_id is not None:
+            database.assign_job(job_id, owner_id)
 
         log.info("job_created", job_id=job_id, size_bytes=size, ext=extension)
         self._executor.submit(self._process, job_id)
+        return status
+
+    def create_youtube_job(self, url: str, video_id: str, owner_id: int | None = None) -> JobStatus:
+        """Queue caption retrieval for one validated YouTube video."""
+        job_id = storage.new_job_id()
+        storage.job_dir(job_id, create=True)
+        now = storage.utc_now()
+        status = JobStatus(
+            job_id=job_id,
+            state="queued",
+            progress=PROGRESS["queued"],
+            message="Preparing YouTube transcript",
+            filename=f"YouTube video {video_id}",
+            source_type="youtube",
+            youtube_video_id=video_id,
+            created_at=now,
+            updated_at=now,
+            model="youtube-captions",
+            artifacts=Artifacts(),
+            stages=Stages(),
+        )
+        status.stages.transcription.status = "pending"
+        status.stages.artifacts.status = "pending"
+        storage.write_status(status)
+        if owner_id is not None:
+            database.assign_job(job_id, owner_id)
+        self._executor.submit(self._process_youtube, job_id, url, video_id)
+        log.info("youtube_job_created", job_id=job_id, video_id=video_id)
         return status
 
     # -------------------------------------------------------------- pipeline
@@ -203,6 +234,7 @@ class JobManager:
                     "This recording is still processing or generating content. Try deleting it again when finished."
                 )
             storage.delete_job(job_id)
+            database.remove_job(job_id)
         log.info("job_deleted", job_id=job_id)
 
     def _process(self, job_id: str) -> None:
@@ -294,6 +326,69 @@ class JobManager:
         except Exception as exc:  # noqa: BLE001 - never let a thread die silently
             log.error("job_crashed", job_id=job_id, reason=type(exc).__name__)
             self._fail(job_id, ProcessingFailure(), stage)
+
+    def _process_youtube(self, job_id: str, url: str, video_id: str) -> None:
+        """Fetch a YouTube caption track and write the standard transcript artifacts."""
+        stage = "transcription"
+        try:
+            self._set_state(job_id, "transcribing", PROGRESS["transcribe_start"], "Preparing YouTube transcript")
+            self._set_stage(job_id, "transcription", "running", "Finding available transcript data")
+            captions = fetch_youtube_captions(url, video_id, settings.WHISPER_LANGUAGE or "en")
+            result = captions.result
+
+            def update_source(current: JobStatus) -> None:
+                current.filename = captions.title
+                current.duration_seconds = round(result.duration, 2)
+                current.language = result.language
+
+            storage.update_status(job_id, update_source)
+            self._set_stage(
+                job_id,
+                "transcription",
+                "ready",
+                f"Transcript ready, {len(result.segments)} segments",
+            )
+
+            stage = "artifacts"
+            self._set_state(
+                job_id, "generating_artifacts", PROGRESS["generating_artifacts"], "Writing transcript files"
+            )
+            self._set_stage(job_id, "artifacts", "running")
+            transcripts.write_all(
+                storage.job_dir(job_id),
+                result,
+                extra={
+                    "job_id": job_id,
+                    "source_type": "youtube",
+                    "youtube_video_id": video_id,
+                    "source_url": url,
+                    "caption_source": captions.caption_source,
+                    "caption_language": result.language,
+                    "generated_at": storage.utc_now(),
+                },
+            )
+            self._set_stage(job_id, "artifacts", "ready", "TXT, SRT and JSON written")
+
+            def finish(current: JobStatus) -> None:
+                storage.refresh_artifact_flags(current)
+                current.state = "completed"
+                current.progress = PROGRESS["completed"]
+                current.message = "YouTube transcript ready"
+                current.language = result.language
+                current.duration_seconds = round(result.duration, 2)
+                current.model = result.model
+                current.error = None
+                current.stages.audio.status = "idle"
+                current.stages.notes.status = "idle"
+                current.stages.summary.status = "idle"
+
+            storage.update_status(job_id, finish)
+            log.info("youtube_job_completed", job_id=job_id, video_id=video_id, segments=len(result.segments))
+        except AppError as exc:
+            self._fail(job_id, exc, stage)
+        except Exception as exc:  # noqa: BLE001 - keep worker failures visible in status
+            log.error("youtube_job_crashed", job_id=job_id, reason=type(exc).__name__)
+            self._fail(job_id, ProcessingFailure("We couldn't create a transcript for this video. Try another public YouTube video."), stage)
 
     # --------------------------------------------------------------- derived
     def request_derived(self, job_id: str, kind: str) -> JobStatus:

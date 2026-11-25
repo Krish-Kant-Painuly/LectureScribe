@@ -33,6 +33,8 @@ class Settings(BaseSettings):
 
     # ------------------------------------------------------------ storage
     DATA_DIR: Path = Path("./data")
+    AUTH_SESSION_DAYS: int = 30
+    AUTH_COOKIE_SECURE: bool = False  # Set true when served over HTTPS.
     MAX_UPLOAD_SIZE_BYTES: int = 2_147_483_648  # 2 GiB
     ALLOWED_EXTENSIONS: str = ".mp4,.mkv,.mov,.webm,.avi,.mp3,.wav,.m4a,.flac,.ogg"
 

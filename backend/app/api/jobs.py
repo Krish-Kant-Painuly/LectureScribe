@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
-from app import storage, transcripts
-from app.errors import ArtifactNotFound, JobNotComplete
+from app import database, storage, transcripts
+from app.api.auth import current_user
+from app.errors import ArtifactNotFound, JobNotComplete, JobNotFound
 from app.jobs import job_manager
 from app.logging import get_logger
 from app.schemas import (
@@ -25,41 +26,53 @@ log = get_logger("api.jobs")
 
 
 @router.get("", response_model=JobListResponse)
-def list_jobs(limit: int | None = Query(default=None, ge=1, le=10_000)) -> JobListResponse:
+def list_jobs(limit: int | None = Query(default=None, ge=1, le=10_000), user: dict = Depends(current_user)) -> JobListResponse:
     """Recent jobs, newest first. Job folders already persist, so show them."""
+    owned_ids = database.list_owned_job_ids(user["id"])
+    owned = [item for item in storage.list_statuses(limit=None) if item.job_id in owned_ids]
+    if limit is not None:
+        owned = owned[:limit]
     return JobListResponse(
         jobs=[
             JobSummary(
                 job_id=item.job_id,
                 filename=item.filename,
+                source_type=item.source_type,
+                youtube_video_id=item.youtube_video_id,
                 state=item.state,
                 progress=item.progress,
                 created_at=item.created_at,
                 duration_seconds=item.duration_seconds,
             )
-            for item in storage.list_statuses(limit=limit)
+            for item in owned
         ]
     )
 
 
-@router.get("/{job_id}", response_model=JobStatus)
-def get_job(job_id: str) -> JobStatus:
+def _require_owner(job_id: str, user: dict) -> None:
     storage.validate_job_id(job_id)
+    if not database.owns_job(job_id, user["id"]):
+        raise JobNotFound()
+
+
+@router.get("/{job_id}", response_model=JobStatus)
+def get_job(job_id: str, user: dict = Depends(current_user)) -> JobStatus:
+    _require_owner(job_id, user)
     return storage.read_status(job_id)
 
 
 @router.delete("/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_job(job_id: str) -> Response:
+def delete_job(job_id: str, user: dict = Depends(current_user)) -> Response:
     """Delete a finished recording and all files saved for its job."""
-    storage.validate_job_id(job_id)
+    _require_owner(job_id, user)
     job_manager.delete_job(job_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.patch("/{job_id}/name", response_model=JobStatus)
-def rename_job(job_id: str, request: RenameJobRequest) -> JobStatus:
+def rename_job(job_id: str, request: RenameJobRequest, user: dict = Depends(current_user)) -> JobStatus:
     """Change a recording's display name while preserving its file extension."""
-    storage.validate_job_id(job_id)
+    _require_owner(job_id, user)
 
     def apply_name(job: JobStatus) -> None:
         extension = Path(job.filename).suffix
@@ -69,9 +82,9 @@ def rename_job(job_id: str, request: RenameJobRequest) -> JobStatus:
 
 
 @router.get("/{job_id}/transcript", response_model=TranscriptResponse)
-def get_transcript(job_id: str) -> TranscriptResponse:
+def get_transcript(job_id: str, user: dict = Depends(current_user)) -> TranscriptResponse:
     """Structured transcript for in-browser preview and click-to-seek."""
-    storage.validate_job_id(job_id)
+    _require_owner(job_id, user)
     path = storage.artifact_path(job_id, "json")
     if not path.is_file():
         status_now = storage.read_status(job_id)
@@ -89,9 +102,9 @@ def get_transcript(job_id: str) -> TranscriptResponse:
 
 
 @router.post("/{job_id}/generate/{kind}", response_model=DerivedResponse, status_code=status.HTTP_202_ACCEPTED)
-def generate(job_id: str, kind: str) -> DerivedResponse:
+def generate(job_id: str, kind: str, user: dict = Depends(current_user)) -> DerivedResponse:
     """Kick off notes or summary generation from the existing transcript."""
-    storage.validate_job_id(job_id)
+    _require_owner(job_id, user)
     if kind not in ("notes", "summary"):
         raise ArtifactNotFound()
     updated = job_manager.request_derived(job_id, kind)
@@ -100,9 +113,9 @@ def generate(job_id: str, kind: str) -> DerivedResponse:
 
 
 @router.get("/{job_id}/content/{kind}", response_model=DerivedContentResponse)
-def get_derived_content(job_id: str, kind: str) -> DerivedContentResponse:
+def get_derived_content(job_id: str, kind: str, user: dict = Depends(current_user)) -> DerivedContentResponse:
     """Raw Markdown for notes or summary, for rendering in the browser."""
-    storage.validate_job_id(job_id)
+    _require_owner(job_id, user)
     if kind not in ("notes", "summary"):
         raise ArtifactNotFound()
     path = storage.artifact_path(job_id, kind)

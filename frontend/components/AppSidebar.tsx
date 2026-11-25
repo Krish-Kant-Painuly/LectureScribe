@@ -2,6 +2,7 @@
 
 import { PanelLeftClose, PanelLeftOpen, History, House, Subtitles, UserRound, Youtube } from "lucide-react";
 import { Logo } from "./Logo";
+import type { Account } from "../lib/types";
 
 export type AppView = "home" | "video" | "youtube" | "recent";
 
@@ -11,12 +12,16 @@ export function AppSidebar({
   onToggle,
   onNavigate,
   onSignIn,
+  onSignOut,
+  account,
 }: {
   open: boolean;
   activeView: AppView;
   onToggle: () => void;
   onNavigate: (view: AppView) => void;
   onSignIn: () => void;
+  onSignOut: () => void;
+  account: Account | null;
 }) {
   return (
     <aside className={`app-sidebar ${open ? "open" : "collapsed"}`}>
@@ -52,9 +57,9 @@ export function AppSidebar({
         </button>
       </div>
 
-      <button className="sidebar-account" type="button" onClick={onSignIn}>
+      <button className="sidebar-account" type="button" onClick={account ? onSignOut : onSignIn} title={account ? "Sign out" : "Sign in"}>
         <UserRound size={18} />
-        <span>Sign In</span>
+        <span>{account ? <><strong>Hi, {account.username}</strong><small>Sign out</small></> : "Sign In"}</span>
       </button>
     </aside>
   );

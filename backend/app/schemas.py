@@ -87,6 +87,8 @@ class JobStatus(BaseModel):
     progress: int = 0
     message: str = "Waiting to start"
     filename: str = ""
+    source_type: Literal["upload", "youtube"] = "upload"
+    youtube_video_id: str | None = None
     media_ext: str = ""
     size_bytes: int = 0
     created_at: str
@@ -106,6 +108,14 @@ class UploadResponse(BaseModel):
     filename: str
 
 
+class YouTubeRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+
+
+class YouTubeResponse(UploadResponse):
+    youtube_video_id: str
+
+
 class HealthResponse(BaseModel):
     status: str = "ok"
     app: str
@@ -120,6 +130,8 @@ class HealthResponse(BaseModel):
 class JobSummary(BaseModel):
     job_id: str
     filename: str
+    source_type: Literal["upload", "youtube"] = "upload"
+    youtube_video_id: str | None = None
     state: JobState
     progress: int
     created_at: str
@@ -163,3 +175,41 @@ class DerivedContentResponse(BaseModel):
     job_id: str
     kind: DerivedKind
     content: str
+
+
+class RegisterRequest(BaseModel):
+    username: str = Field(min_length=2, max_length=40)
+    email: str = Field(min_length=5, max_length=254)
+    password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 2 or any(ord(char) < 32 for char in value):
+            raise ValueError("Enter a username with at least 2 characters.")
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        value = value.strip().lower()
+        if "@" not in value or value.startswith("@") or value.endswith("@") or "." not in value.rsplit("@", 1)[-1]:
+            raise ValueError("Enter a valid email address.")
+        return value
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        return value.strip().lower()
+
+
+class AccountResponse(BaseModel):
+    id: int
+    username: str
+    email: str

@@ -12,7 +12,7 @@ export function HomeLanding({ onStart, onYoutube }: { onStart: () => void; onYou
           <p>LectureScribe turns audio and video recordings into timestamped transcripts, concise summaries, and clear study notes you can return to anytime.</p>
           <div className="landing-actions">
             <button className="primary-button" onClick={onStart}><Upload size={17} /> Transcribe a recording <ArrowRight size={16} /></button>
-            <button className="landing-secondary" onClick={onYoutube}><Clapperboard size={16} /> YouTube link <span>Coming soon</span></button>
+            <button className="landing-secondary" onClick={onYoutube}><Clapperboard size={16} /> YouTube link <span>Transcript + notes</span></button>
           </div>
           <div className="landing-trust">
             <span><LockKeyhole size={15} /> Local transcription</span>
@@ -45,7 +45,7 @@ export function HomeLanding({ onStart, onYoutube }: { onStart: () => void; onYou
       </section>
 
       <section className="landing-how">
-        <div><div className="eyebrow">A SIMPLE WORKFLOW</div><h2>Listen once.<br />Find it again.</h2><p>Keep the recording, its transcript, and your study materials together in one local workspace.</p></div>
+        <div><div className="eyebrow">A SIMPLE WORKFLOW</div><h2>Listen once.<br />Find it again.</h2><p>Keep the recording, its transcript, and your study materials together in your private library.</p></div>
         <ol>
           <li><span>01</span><div><strong>Add a recording</strong><small>Choose an audio or video file from your device.</small></div></li>
           <li><span>02</span><div><strong>Follow the transcript</strong><small>Read timestamped dialogue and jump through playback.</small></div></li>
@@ -54,7 +54,7 @@ export function HomeLanding({ onStart, onYoutube }: { onStart: () => void; onYou
       </section>
 
       <section className="landing-bottom-cta">
-        <div><span className="capability-icon"><Upload size={18} /></span><div><strong>Ready to make your next lecture easier to revisit?</strong><small>Your existing files stay in your local workspace.</small></div></div>
+        <div><span className="capability-icon"><Upload size={18} /></span><div><strong>Ready to make your next lecture easier to revisit?</strong><small>Sign in to save your recordings to your private library.</small></div></div>
         <button className="primary-button" onClick={onStart}>Start with a recording <ArrowRight size={16} /></button>
       </section>
     </div>

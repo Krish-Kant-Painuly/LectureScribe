@@ -1,9 +1,10 @@
-import { HistoryItem, JobStatus, Transcript } from "./types";
+import { Account, HistoryItem, JobStatus, Transcript } from "./types";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+const localApiHost = typeof window !== "undefined" && window.location.hostname === "localhost" ? "localhost" : "127.0.0.1";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || `http://${localApiHost}:8000`;
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_URL}${path}`, options);
+  const response = await fetch(`${API_URL}${path}`, { ...options, credentials: "include" });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error(body?.error?.message || `Request failed (${response.status})`);
@@ -14,7 +15,12 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   baseUrl: API_URL,
+  register: (payload: { username: string; email: string; password: string }) => request<Account>("/api/auth/register", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
+  login: (payload: { email: string; password: string }) => request<Account>("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
+  me: () => request<Account>("/api/auth/me"),
+  logout: () => request<void>("/api/auth/logout", { method: "POST" }),
   upload: (file: File) => { const form = new FormData(); form.append("file", file); return request<{job_id:string; state:string; filename:string}>("/api/upload", { method: "POST", body: form }); },
+  youtube: (url: string) => request<{job_id:string; state:string; filename:string; youtube_video_id:string}>("/api/youtube", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) }),
   status: (id: string) => request<JobStatus>(`/api/jobs/${id}`),
   deleteJob: (id: string) => request<void>(`/api/jobs/${id}`, { method: "DELETE" }),
   renameJob: (id: string, name: string) => request<JobStatus>(`/api/jobs/${id}/name`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) }),
