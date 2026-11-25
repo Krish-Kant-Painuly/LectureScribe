@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# Secrets
+.env
+
+# Runtime data: uploads, audio, transcripts, notes, status files
+data/jobs/
+data/*
+!data/.gitkeep
+
+# Models and caches
+*.bin
+*.onnx
+models/

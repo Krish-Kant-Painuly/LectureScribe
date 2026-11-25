@@ -1,0 +1,39 @@
+# Local credentials and environment-specific settings
+.env
+.env.*
+!.env.example
+!*.env.example
+frontend/.env.local
+frontend/.env.*.local
+backend/.env
+
+# Python environments, bytecode, and test caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+backend/.venv/
+backend/venv/
+.pytest_cache/
+backend/.pytest_cache/
+backend/pytest-of-*/
+.mypy_cache/
+
+# Frontend dependencies and generated builds
+node_modules/
+frontend/node_modules/
+frontend/.next/
+frontend/tsconfig.tsbuildinfo
+
+# Local runtime data and downloaded models
+backend/data/*
+!backend/data/.gitkeep
+*.bin
+*.onnx
+backend/models/
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
