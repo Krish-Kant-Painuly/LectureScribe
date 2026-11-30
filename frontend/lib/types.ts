@@ -14,3 +14,5 @@ export type Segment = { id: number; start: number; end: number; text: string; wo
 export type Transcript = { job_id: string; language?: string | null; duration?: number | null; text: string; segments: Segment[] };
 export type HistoryItem = { job_id: string; filename: string; source_type?: "upload" | "youtube"; youtube_video_id?: string | null; state: JobState; progress: number; created_at: string; duration_seconds?: number | null };
 export type Account = { id: number; username: string; email: string };
+export type AskSource = { source_id: string; start: number; end: number; excerpt: string };
+export type AskMessage = { message_id: number; role: "user" | "assistant"; content: string; sources: AskSource[]; created_at: string };

@@ -78,10 +78,24 @@ def test_artifact_flags_reflect_disk(job_id):
     status = storage.read_status(job_id)
     storage.refresh_artifact_flags(status)
     assert status.artifacts.txt is False
+    assert status.artifacts.transcript_json is False
 
     storage.write_text_artifact(job_id, "txt", "hello")
     storage.refresh_artifact_flags(status)
     assert status.artifacts.txt is True
+
+
+def test_status_keeps_json_artifact_key_on_disk(job_id):
+    status = storage.read_status(job_id)
+    status.artifacts.transcript_json = True
+    storage.write_status(status)
+
+    stored = storage.status_path(job_id).read_text(encoding="utf-8")
+    assert '"json": true' in stored
+    assert '"transcript_json"' not in stored
+    restored = storage.read_status(job_id)
+    assert restored.artifacts.transcript_json is True
+    assert restored.model_dump(by_alias=True)["artifacts"]["json"] is True
 
 
 def test_filename_is_only_used_for_its_extension():

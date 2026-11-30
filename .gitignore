@@ -2,9 +2,10 @@
 .env
 .env.*
 !.env.example
-!*.env.example
+!**/.env.example
 frontend/.env.local
 frontend/.env.*.local
+!frontend/.env.local.example
 backend/.env
 
 # Python environments, bytecode, and test caches
@@ -18,12 +19,23 @@ backend/venv/
 backend/.pytest_cache/
 backend/pytest-of-*/
 .mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
 
 # Frontend dependencies and generated builds
 node_modules/
 frontend/node_modules/
 frontend/.next/
+frontend/.next-dev/
 frontend/tsconfig.tsbuildinfo
+frontend/out/
+frontend/.vercel/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
 
 # Local runtime data and downloaded models
 backend/data/*
@@ -32,7 +44,22 @@ backend/data/*
 *.onnx
 backend/models/
 
-# OS/editor noise
+# Local recordings, archives, handbook, and test prompt captures
+Example Video - Introduction Video for Applications.mp4
+videoplayback.mp4
+lecturescribe-backend.zip
+lecturescribe-frontend.zip
+LectureScribe AI Engineering Handbook-2026072815042514.pdf
+backend/ask_prompt_capture.txt
+backend/ask_prompt_what_is_cpp.txt
+
+# Personal capstone templates that may sit beside the source checkout
+7TH SEM CAPSTONE PROJECT REPORT FORMAT*.docx
+7TH SEM CAPSTONE PROJECT REPORT FORMAT*.pdf
+Final Capstone Project Format*.pptx
+
+# Logs and OS/editor noise
+*.log
 .DS_Store
 Thumbs.db
 .idea/

@@ -8,7 +8,9 @@ import {
   Download,
   FileText,
   LoaderCircle,
+  MessageCircle,
   Play,
+  RefreshCw,
   Sparkles,
   StickyNote,
   Subtitles,
@@ -23,6 +25,7 @@ import remarkGfm from "remark-gfm";
 import { api } from "../lib/api";
 import { JobStatus, Segment, Transcript } from "../lib/types";
 import { YouTubePlayer, type YouTubePlayerHandle } from "./YouTubePlayer";
+import { AskAI } from "./AskAI";
 
 function clock(seconds: number) {
   const total = Math.max(0, Math.floor(seconds));
@@ -79,12 +82,13 @@ export function ResultWorkspace({
   onDelete: () => void;
   deleting: boolean;
 }) {
-  const [tab, setTab] = useState<"summary" | "notes">("summary");
+  const [tab, setTab] = useState<"summary" | "notes" | "ask">("summary");
   const [unread, setUnread] = useState({ summary: false, notes: false });
   const previousReady = useRef({ jobId: job.job_id, summary: false, notes: false });
 
   const [content, setContent] = useState("");
   const [generating, setGenerating] = useState(false);
+  const tabBusy = generating || (tab !== "ask" && ["running", "pending"].includes(job.stages[tab].status));
 
   const mediaRef = useRef<HTMLVideoElement>(null);
   const youtubePlayerRef = useRef<YouTubePlayerHandle>(null);
@@ -109,9 +113,9 @@ export function ResultWorkspace({
     previousReady.current = { jobId: job.job_id, summary: summaryReady, notes: notesReady };
   }, [job.job_id, job.artifacts.summary, job.artifacts.notes]);
 
-  const openStudyTab = (nextTab: "summary" | "notes") => {
+  const openStudyTab = (nextTab: "summary" | "notes" | "ask") => {
     setTab(nextTab);
-    setUnread((current) => ({ ...current, [nextTab]: false }));
+    if (nextTab !== "ask") setUnread((current) => ({ ...current, [nextTab]: false }));
   };
 
   const activeIndex = useMemo(() => {
@@ -189,6 +193,10 @@ export function ResultWorkspace({
   }, [activeIndex, job.job_id, segments.length]);
 
   useEffect(() => {
+    if (tab === "ask") {
+      setContent("");
+      return;
+    }
     if (job.artifacts[tab]) {
       api
         .content(job.job_id, tab)
@@ -234,6 +242,7 @@ export function ResultWorkspace({
   };
 
   const downloadText = async () => {
+    if (tab === "ask") return;
     try {
       const result = await api.content(job.job_id, tab);
       const text = result.content
@@ -287,21 +296,6 @@ export function ResultWorkspace({
             <Trash2 size={15} />
             {deleting ? "Deleting..." : "Delete recording"}
           </button>
-          <a
-            className="secondary-button"
-            href={api.download(job.job_id, "srt")}
-          >
-            <Subtitles size={16} />
-            SRT
-          </a>
-
-          <a
-            className="secondary-button"
-            href={api.download(job.job_id, "txt")}
-          >
-            <Download size={16} />
-            TXT
-          </a>
         </div>
       </div>
 
@@ -334,7 +328,16 @@ export function ResultWorkspace({
               <strong>Click any line below to jump through the recording</strong>
             </div>
           </div>
-          <div className="section-heading"><Subtitles size={16} /> Transcript</div>
+          <div className="transcript-heading-row">
+            <div className="section-heading"><Subtitles size={16} /> Transcript</div>
+            <details className="transcript-download-menu">
+              <summary className="secondary-button"><Download size={15} /> Download transcript</summary>
+              <div className="transcript-download-options">
+                <a href={api.download(job.job_id, "txt")}>Download as TXT</a>
+                <a href={api.download(job.job_id, "srt")}>Download as SRT</a>
+              </div>
+            </details>
+          </div>
           <div ref={transcriptPaneRef} className="transcript-pane">
             {segments.map(
               (segment: Segment, index: number) => (
@@ -371,16 +374,36 @@ export function ResultWorkspace({
 
         <section className="study-column" aria-label="Summary and notes">
           <div className="study-tabs">
+            <button className={tab === "ask" ? "active" : ""} onClick={() => openStudyTab("ask")}>
+              <MessageCircle size={16} /> Ask AI
+            </button>
             <button className={tab === "summary" ? "active" : ""} onClick={() => openStudyTab("summary")}>
               <Sparkles size={16} /> Summary {job.artifacts.summary && unread.summary && <span className="tab-dot" />}
             </button>
             <button className={tab === "notes" ? "active" : ""} onClick={() => openStudyTab("notes")}>
               <StickyNote size={16} /> Notes {job.artifacts.notes && unread.notes && <span className="tab-dot" />}
             </button>
-            {job.artifacts[tab] && <button className="download-text" onClick={downloadText}><Download size={15} /> Download .txt</button>}
+            {tab !== "ask" && job.artifacts[tab] && (
+              <div className="study-actions">
+                {(tab === "summary" || tab === "notes") && (
+                  <button
+                    className="regenerate-derived"
+                    disabled={tabBusy}
+                    onClick={() => runGeneration(tab)}
+                    title={`Replace the current ${tab} with a newly generated one`}
+                  >
+                    <RefreshCw size={14} className={tabBusy ? "spin" : ""} />
+                    {tabBusy ? `Regenerating ${tab}...` : `Regenerate ${tab}`}
+                  </button>
+                )}
+                <button className="download-text" onClick={downloadText}><Download size={15} /> Download {tab}</button>
+              </div>
+            )}
           </div>
-          <div className="study-card">
-          {job.artifacts[tab] ? (
+          <div className={`study-card ${tab === "ask" ? "ask-study-card" : ""}`}>
+          {tab === "ask" ? (
+            <AskAI jobId={job.job_id} onSeek={seek} />
+          ) : job.artifacts[tab] ? (
             <article className="markdown-pane">
               <ReactMarkdown remarkPlugins={[remarkGfm]}>
                 {content}
@@ -410,16 +433,16 @@ export function ResultWorkspace({
 
             <button
               className="primary-button"
-              disabled={generating}
+              disabled={tabBusy}
               onClick={() => runGeneration(tab)}
             >
-              {generating ? (
+              {tabBusy ? (
                 <>
                   <LoaderCircle
                     size={16}
                     className="spin"
                   />
-                  {" "}Generating...
+                  {" "}{tab === "summary" && job.stages.summary.status === "running" ? "Regenerating summary..." : `Generating ${tab}...`}
                 </>
               ) : (
                 <>

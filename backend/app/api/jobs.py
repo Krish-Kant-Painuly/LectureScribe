@@ -11,7 +11,11 @@ from app.api.auth import current_user
 from app.errors import ArtifactNotFound, JobNotComplete, JobNotFound
 from app.jobs import job_manager
 from app.logging import get_logger
+from app.rag import answer_question
 from app.schemas import (
+    AskHistoryResponse,
+    AskQuestionRequest,
+    AskTurnResponse,
     DerivedContentResponse,
     DerivedResponse,
     JobListResponse,
@@ -122,3 +126,25 @@ def get_derived_content(job_id: str, kind: str, user: dict = Depends(current_use
     if not path.is_file():
         raise ArtifactNotFound(f"The {kind} have not been generated yet.")
     return DerivedContentResponse(job_id=job_id, kind=kind, content=path.read_text(encoding="utf-8"))
+
+
+@router.get("/{job_id}/ask", response_model=AskHistoryResponse)
+def get_ask_history(job_id: str, user: dict = Depends(current_user)) -> AskHistoryResponse:
+    _require_owner(job_id, user)
+    job_manager.warm_ask_index(job_id)
+    return AskHistoryResponse(messages=database.list_ask_messages(job_id, user["id"]))
+
+
+@router.post("/{job_id}/ask", response_model=AskTurnResponse)
+def ask_about_job(job_id: str, request: AskQuestionRequest, user: dict = Depends(current_user)) -> AskTurnResponse:
+    _require_owner(job_id, user)
+    history = database.list_ask_messages(job_id, user["id"], limit=20)
+    answer, sources = answer_question(job_id, request.question, history)
+    user_message, assistant_message = database.save_ask_turn(
+        job_id,
+        user["id"],
+        request.question,
+        answer,
+        [source.model_dump() for source in sources],
+    )
+    return AskTurnResponse(user_message=user_message, assistant_message=assistant_message)

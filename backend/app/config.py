@@ -33,7 +33,7 @@ class Settings(BaseSettings):
 
     # ------------------------------------------------------------ storage
     DATA_DIR: Path = Path("./data")
-    AUTH_SESSION_DAYS: int = 30
+    AUTH_SESSION_DAYS: int = 10
     AUTH_COOKIE_SECURE: bool = False  # Set true when served over HTTPS.
     MAX_UPLOAD_SIZE_BYTES: int = 2_147_483_648  # 2 GiB
     ALLOWED_EXTENSIONS: str = ".mp4,.mkv,.mov,.webm,.avi,.mp3,.wav,.m4a,.flac,.ogg"
@@ -66,8 +66,16 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
     GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta"
+    GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
     OLLAMA_MODEL: str = "llama3.1:8b"
+    OLLAMA_EMBEDDING_MODEL: str = "qwen3-embedding:0.6b"
+    OLLAMA_KEEP_ALIVE: str = "15m"
+    ASK_AI_MAX_OUTPUT_TOKENS: int = 1200
+    ASK_AI_TOP_K: int = 4
+    RAG_CHUNK_CHARS: int = 1100
+    RAG_TOP_K: int = 6
+    RAG_MIN_SIMILARITY: float = 0.27
     AI_TIMEOUT_SECONDS: int = 240
     AI_CHUNK_CHARS: int = 12000  # transcript window size for map-reduce
 

@@ -53,7 +53,7 @@ class TranscriptionResult(BaseModel):
 class Artifacts(BaseModel):
     txt: bool = False
     srt: bool = False
-    json: bool = False
+    transcript_json: bool = Field(default=False, alias="json")
     notes: bool = False
     summary: bool = False
 
@@ -213,3 +213,39 @@ class AccountResponse(BaseModel):
     id: int
     username: str
     email: str
+
+
+class AskQuestionRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("question")
+    @classmethod
+    def validate_question(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Enter a question about this recording.")
+        return value
+
+
+class AskSource(BaseModel):
+    source_id: str
+    start: float
+    end: float
+    excerpt: str
+
+
+class AskMessage(BaseModel):
+    message_id: int
+    role: Literal["user", "assistant"]
+    content: str
+    sources: list[AskSource] = Field(default_factory=list)
+    created_at: str
+
+
+class AskHistoryResponse(BaseModel):
+    messages: list[AskMessage]
+
+
+class AskTurnResponse(BaseModel):
+    user_message: AskMessage
+    assistant_message: AskMessage

@@ -94,11 +94,111 @@ def _clean_caption_text(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
 
-def _make_result(cues: list[tuple[float, float | None, str]], language: str, duration: float) -> TranscriptionResult:
+_CAPTION_WORD = re.compile(r"[\w]+(?:['’][\w]+)*", flags=re.UNICODE)
+
+
+def _caption_words(text: str) -> list[str]:
+    return [match.group(0).casefold().replace("’", "'") for match in _CAPTION_WORD.finditer(text)]
+
+
+def _same_word_phrase(shorter: str, longer: str) -> bool:
+    short_words = _caption_words(shorter)
+    long_words = _caption_words(longer)
+    if not short_words or len(short_words) > len(long_words):
+        return False
+    return any(long_words[index:index + len(short_words)] == short_words for index in range(len(long_words) - len(short_words) + 1))
+
+
+def _clean_rolling_cues(cues: list[tuple[float, float | None, str]]) -> list[tuple[float, float | None, str]]:
+    """Remove adjacent YouTube auto-caption holds and repeated cue prefixes.
+
+    YouTube's auto-caption tracks can emit 10 ms transition cues and rolling
+    windows that repeat several words from the preceding cue. The cleanup is
+    intentionally local and conservative: it never deduplicates text globally,
+    and it keeps fully repeated non-transitional cues because speakers may
+    intentionally repeat a phrase.
+    """
+    cleaned: list[tuple[float, float | None, str]] = []
+    for index, (start, end, text) in enumerate(cues):
+        next_cue = cues[index + 1] if index + 1 < len(cues) else None
+        effective_end = end if end is not None and end > start else (next_cue[0] if next_cue else start)
+        duration = max(0.0, effective_end - start)
+
+        # Tiny cues in auto tracks often contain a provisional fragment that
+        # is repeated in the complete adjacent cue. Drop only when the next
+        # cue is nearly adjacent and contains that exact word sequence.
+        if (
+            duration <= 0.05
+            and next_cue is not None
+            and next_cue[0] <= effective_end + 0.15
+            and _same_word_phrase(text, next_cue[2])
+        ):
+            continue
+
+        normalized = _clean_caption_text(text)
+        if not normalized:
+            continue
+        cleaned.append((start, end, normalized))
+
+    result: list[tuple[float, float | None, str]] = []
+    recent_words: list[str] = []
+    previous_end: float | None = None
+    for start, end, text in cleaned:
+        words = _caption_words(text)
+        if not words:
+            continue
+
+        # Only compare nearby captions. This protects natural repetition later
+        # in the video and limits cleanup to rolling caption windows.
+        adjacent = previous_end is not None and start <= previous_end + 0.75
+        overlap = 0
+        if adjacent and recent_words:
+            max_overlap = min(len(words), len(recent_words), 40)
+            for count in range(max_overlap, 2, -1):
+                if recent_words[-count:] == words[:count]:
+                    overlap = count
+                    break
+
+        if overlap and overlap < len(words) and overlap >= 3 and overlap / len(words) >= 0.4:
+            word_matches = list(_CAPTION_WORD.finditer(text))
+            remainder = text[word_matches[overlap - 1].end():].lstrip(" \t,;:-–—")
+            remainder_words = _caption_words(remainder)
+            # Require new spoken words after the overlap. This avoids turning a
+            # repeated short phrase into an empty or misleading transcript row.
+            if len(remainder_words) >= 2:
+                if end is not None and end > start:
+                    start += (end - start) * overlap / len(words)
+                text = remainder
+                words = remainder_words
+
+        result.append((start, end, text))
+        recent_words.extend(words)
+        recent_words = recent_words[-80:]
+        previous_end = end if end is not None and end > start else start
+
+    return result
+
+
+def _make_result(
+    cues: list[tuple[float, float | None, str]],
+    language: str,
+    duration: float,
+    *,
+    rolling_captions: bool = False,
+) -> TranscriptionResult:
+    if rolling_captions:
+        cues = _clean_rolling_cues(cues)
+
     normalized: list[tuple[float, float, str]] = []
     for start, end, text in cues:
         text = _clean_caption_text(text)
-        if not text or start < 0 or (normalized and text == normalized[-1][2]):
+        duplicate_cue = bool(
+            normalized
+            and text == normalized[-1][2]
+            and start == normalized[-1][0]
+            and (end or 0.0) == normalized[-1][1]
+        )
+        if not text or start < 0 or duplicate_cue:
             continue
         normalized.append((max(0.0, start), end if end is not None else 0.0, text))
 
@@ -185,7 +285,14 @@ def _parse_xml_captions(raw: str) -> list[tuple[float, float | None, str]]:
     return cues
 
 
-def parse_caption_track(raw: bytes, extension: str, language: str, duration: float) -> TranscriptionResult:
+def parse_caption_track(
+    raw: bytes,
+    extension: str,
+    language: str,
+    duration: float,
+    *,
+    caption_source: str | None = None,
+) -> TranscriptionResult:
     """Decode a YouTube caption format into the app's timestamped transcript."""
     try:
         text = raw.decode("utf-8-sig")
@@ -198,7 +305,7 @@ def parse_caption_track(raw: bytes, extension: str, language: str, duration: flo
             cues = _parse_xml_captions(text)
         else:
             raise ValueError("Unsupported caption format")
-        return _make_result(cues, language, duration)
+        return _make_result(cues, language, duration, rolling_captions=caption_source == "auto-generated")
     except YouTubeCaptionsUnavailable:
         raise
     except (UnicodeDecodeError, ValueError, TypeError, KeyError, json.JSONDecodeError, ET.ParseError) as exc:
@@ -284,7 +391,13 @@ def fetch_youtube_captions(url: str, video_id: str, preferred_language: str | No
     if len(raw) > MAX_CAPTION_BYTES:
         raise YouTubeCaptionsUnavailable()
 
-    result = parse_caption_track(raw, track["ext"], language, float(info.get("duration") or 0.0))
+    result = parse_caption_track(
+        raw,
+        track["ext"],
+        language,
+        float(info.get("duration") or 0.0),
+        caption_source=source,
+    )
     title = re.sub(r"[\r\n\t]+", " ", str(info.get("title") or "")).strip()
     title = title[:120] or f"YouTube video {video_id}"
     log.info(

@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import BinaryIO
 
 from app import audio, database, storage, transcription, transcripts
+from app.ai import warm_local_provider
 from app.config import settings
 from app.errors import (
     AlreadyRunning,
@@ -27,6 +28,7 @@ from app.errors import (
 )
 from app.generation import GENERATORS
 from app.logging import get_logger
+from app.rag import forget_index, prepare_index
 from app.schemas import Artifacts, ErrorInfo, JobStatus, Stages, TranscriptionResult
 from app.youtube import fetch_youtube_captions
 
@@ -53,6 +55,8 @@ class JobManager:
         self._derived_executor = ThreadPoolExecutor(
             max_workers=max(1, settings.DERIVED_MAX_WORKERS), thread_name_prefix="derived"
         )
+        self._ask_index_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ask-index")
+        self._indexing_jobs: set[str] = set()
         self._running_derived: set[tuple[str, str]] = set()
         self._guard = threading.Lock()
         self._shutdown = False
@@ -74,6 +78,8 @@ class JobManager:
             self._derived_executor = ThreadPoolExecutor(
                 max_workers=max(1, settings.DERIVED_MAX_WORKERS), thread_name_prefix="derived"
             )
+            self._ask_index_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ask-index")
+            self._indexing_jobs.clear()
             self._shutdown = False
 
     def shutdown(self) -> None:
@@ -83,8 +89,31 @@ class JobManager:
             self._shutdown = True
             executor = self._executor
             derived_executor = self._derived_executor
+            ask_index_executor = self._ask_index_executor
         executor.shutdown(wait=False, cancel_futures=True)
         derived_executor.shutdown(wait=False, cancel_futures=True)
+        ask_index_executor.shutdown(wait=False, cancel_futures=True)
+
+    def warm_ask_index(self, job_id: str) -> None:
+        """Prepare Ask AI retrieval in the background without delaying page loads."""
+        with self._guard:
+            if self._shutdown or job_id in self._indexing_jobs:
+                return
+            self._indexing_jobs.add(job_id)
+            try:
+                self._ask_index_executor.submit(self._run_ask_index, job_id)
+            except RuntimeError:
+                self._indexing_jobs.discard(job_id)
+
+    def _run_ask_index(self, job_id: str) -> None:
+        try:
+            prepare_index(job_id)
+            warm_local_provider()
+        except Exception as exc:  # noqa: BLE001 - Ask AI must never make transcription fail.
+            log.warning("ask_index_preparation_failed", job_id=job_id, reason=type(exc).__name__)
+        finally:
+            with self._guard:
+                self._indexing_jobs.discard(job_id)
 
     def reap_interrupted_jobs(self) -> int:
         """Mark jobs left mid-flight by a previous run as failed.
@@ -235,6 +264,7 @@ class JobManager:
                 )
             storage.delete_job(job_id)
             database.remove_job(job_id)
+            forget_index(job_id)
         log.info("job_deleted", job_id=job_id)
 
     def _process(self, job_id: str) -> None:
@@ -392,7 +422,12 @@ class JobManager:
 
     # --------------------------------------------------------------- derived
     def request_derived(self, job_id: str, kind: str) -> JobStatus:
-        """Queue notes or summary generation for a completed job."""
+        """Queue notes or summary generation for a completed job.
+
+        Requesting a replacement summary or notes document removes the old
+        Markdown artifact before generation starts, so only the latest version
+        occupies storage.
+        """
         if kind not in GENERATORS:
             raise ArtifactNotFound()
 
@@ -409,6 +444,11 @@ class JobManager:
             if not transcript_json.is_file():
                 raise ArtifactNotFound("The transcript data for this job is missing.")
 
+            # Regeneration replaces the previous artifact. Remove it before
+            # queuing work so stale content cannot appear to be the new result.
+            if kind in ("summary", "notes"):
+                storage.artifact_path(job_id, kind).unlink(missing_ok=True)
+
             self._running_derived.add(key)
 
             def mutate(current: JobStatus) -> None:
@@ -416,6 +456,7 @@ class JobManager:
                 stage.status = "running"
                 stage.message = "Generating"
                 stage.updated_at = storage.utc_now()
+                storage.refresh_artifact_flags(current)
 
             try:
                 updated = storage.update_status(job_id, mutate)

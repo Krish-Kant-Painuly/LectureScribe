@@ -8,6 +8,7 @@ import { FailedWorkspace, ProcessingWorkspace, ResultWorkspace } from "../compon
 import { HomeLanding } from "../components/HomeLanding";
 import { RecentWorkPage } from "../components/RecentWorkPage";
 import { SignInDialog } from "../components/SignInDialog";
+import { SignOutDialog } from "../components/SignOutDialog";
 import { UploadPanel } from "../components/UploadPanel";
 import { YouTubeIntake } from "../components/YouTubeIntake";
 import { api } from "../lib/api";
@@ -22,6 +23,7 @@ export default function Home() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [activeView, setActiveView] = useState<AppView>("home");
   const [signInOpen, setSignInOpen] = useState(false);
+  const [signOutOpen, setSignOutOpen] = useState(false);
   const [account, setAccount] = useState<Account | null>(null);
   const [authReady, setAuthReady] = useState(false);
 
@@ -105,12 +107,19 @@ export default function Home() {
   };
 
   const signOut = async () => {
-    try { await api.logout(); } catch { /* Clear local account state even if the session already expired. */ }
+    try {
+      await api.logout();
+    } catch (error) {
+      showNotice(error instanceof Error ? `Could not sign out: ${error.message}` : "Could not sign out. Check that the backend is running and try again.", "error");
+      return false;
+    }
     setAccount(null);
     setHistory([]);
     setJob(null);
     setTranscript(null);
     navigate("home", undefined, true);
+    showNotice("You have signed out.");
+    return true;
   };
 
   useEffect(() => {
@@ -118,11 +127,14 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (!job || ["completed", "failed"].includes(job.state)) return;
+    if (!job || job.state === "failed") return;
+    const derivedRunning = [job.stages.summary.status, job.stages.notes.status]
+      .some((stage) => stage === "running" || stage === "pending");
+    if (job.state === "completed" && !derivedRunning) return;
     const timer = window.setInterval(() => {
       api.status(job.job_id).then((next) => {
         setJob(next);
-        if (next.state === "completed") {
+        if (next.state === "completed" && job.state !== "completed") {
           api.transcript(job.job_id).then(setTranscript);
           loadHistory();
         }
@@ -317,7 +329,7 @@ export default function Home() {
         onNavigate={(view) => navigate(view)}
         onSignIn={() => setSignInOpen(true)}
         account={account}
-        onSignOut={signOut}
+        onSignOut={() => setSignOutOpen(true)}
       />
       <header className={`topbar ${sidebarOpen ? "sidebar-open" : "sidebar-collapsed"}`}>
         <button className="mobile-sidebar-toggle" type="button" aria-label={sidebarOpen ? "Close side panel" : "Open side panel"} onClick={toggleSidebar}>
@@ -337,12 +349,8 @@ export default function Home() {
           {currentView}
         </section>
       </div>
-      <footer className={sidebarOpen ? "sidebar-open" : "sidebar-collapsed"}>
-        <span>LectureScribe</span>
-        <span>Built for thoughtful learning.</span>
-        <span>Made for the long haul.</span>
-      </footer>
       <SignInDialog open={signInOpen} onClose={() => setSignInOpen(false)} onAuthenticated={handleAuthenticated} />
+      <SignOutDialog open={signOutOpen} onClose={() => setSignOutOpen(false)} onConfirm={signOut} />
     </main>
   );
 }

@@ -41,6 +41,81 @@ This is a test.
     assert [(segment.start, segment.end) for segment in result.segments] == [(0.0, 2.4), (2.4, 4.1)]
 
 
+def test_auto_vtt_removes_tiny_rolling_caption_fragments_and_prefix_overlap():
+    raw = b"""WEBVTT
+
+00:00:03.110 --> 00:00:03.120
+C++ a statically typed compiled
+
+00:00:03.120 --> 00:00:04.670
+C++ a statically typed compiled programming language famous for its
+
+00:00:04.670 --> 00:00:04.680
+programming language famous for its
+
+00:00:04.680 --> 00:00:05.910
+programming language famous for its widespread use in software
+
+00:00:05.910 --> 00:00:05.920
+widespread use in software
+
+00:00:05.920 --> 00:00:07.710
+widespread use in software infrastructure and famous for its
+"""
+    result = parse_caption_track(raw, "vtt", "en", 7.71, caption_source="auto-generated")
+
+    assert [segment.text for segment in result.segments] == [
+        "C++ a statically typed compiled programming language famous for its",
+        "widespread use in software",
+        "infrastructure and famous for its",
+    ]
+    assert result.segments[0].start == 3.12
+    assert 5.3 <= result.segments[1].start <= 5.4
+    assert result.text == (
+        "C++ a statically typed compiled programming language famous for its "
+        "widespread use in software infrastructure and famous for its"
+    )
+
+
+def test_creator_captions_are_not_rolling_deduplicated():
+    raw = b"""WEBVTT
+
+00:00:01.000 --> 00:00:02.000
+We really mean it.
+
+00:00:02.000 --> 00:00:03.000
+We really mean it.
+"""
+    result = parse_caption_track(raw, "vtt", "en", 3.0, caption_source="creator")
+
+    assert [segment.text for segment in result.segments] == ["We really mean it.", "We really mean it."]
+
+
+def test_auto_caption_preserves_a_real_repeated_phrase():
+    raw = b"""WEBVTT
+
+00:00:01.000 --> 00:00:02.000
+I really mean it.
+
+00:00:02.000 --> 00:00:03.000
+I really mean it.
+"""
+    result = parse_caption_track(raw, "vtt", "en", 3.0, caption_source="auto-generated")
+
+    assert [segment.text for segment in result.segments] == ["I really mean it.", "I really mean it."]
+
+
+def test_auto_json3_removes_a_near_zero_fragment():
+    raw = b'''{"events":[
+      {"tStartMs":3110,"dDurationMs":10,"segs":[{"utf8":"C++ a statically typed compiled"}]},
+      {"tStartMs":3120,"dDurationMs":1550,"segs":[{"utf8":"C++ a statically typed compiled programming language"}]}
+    ]}'''
+    result = parse_caption_track(raw, "json3", "en", 4.67, caption_source="auto-generated")
+
+    assert len(result.segments) == 1
+    assert result.segments[0].text == "C++ a statically typed compiled programming language"
+
+
 def test_youtube_job_returns_standard_transcript_without_whisper(client, monkeypatch):
     result = TranscriptionResult(
         language="en",

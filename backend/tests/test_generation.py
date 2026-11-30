@@ -53,7 +53,7 @@ def test_windows_are_timestamp_labelled():
     assert windows[0].start <= windows[0].end
 
 
-def test_short_transcript_uses_a_single_pass(monkeypatch):
+def test_short_transcript_extracts_evidence_before_synthesis(monkeypatch):
     provider = FakeProvider()
     monkeypatch.setattr(generation, "get_provider", lambda: provider)
     short = TranscriptionResult(
@@ -61,7 +61,10 @@ def test_short_transcript_uses_a_single_pass(monkeypatch):
         segments=[Segment(id=0, start=0.0, end=20.0, text="A short lecture about caching.")],
     )
     generation.generate_summary(short)
-    assert len(provider.prompts) == 1, "a short transcript should not need map-reduce"
+    assert len(provider.prompts) == 2, "even a short transcript should pass through evidence extraction before synthesis"
+    assert "### Claims and explanations" in provider.prompts[0]
+    assert "exact source phrase" in provider.prompts[0]
+    assert "## Main Ideas" in provider.prompts[1]
 
 
 def test_long_transcript_maps_then_reduces(monkeypatch):
@@ -84,8 +87,26 @@ def test_notes_prompt_demands_glossary_and_timestamps(monkeypatch):
     generation.generate_notes(short)
     prompt = provider.prompts[-1]
     assert "Key Terms" in prompt
-    assert "[M:SS]" in prompt
+    assert "Detailed Notes" in prompt
+    assert "Answer Key" in prompt
+    assert "timestamp" in prompt.lower()
     assert "Do not invent" in prompt
+
+
+def test_summary_prompt_has_distinct_revision_sections(monkeypatch):
+    provider = FakeProvider()
+    monkeypatch.setattr(generation, "get_provider", lambda: provider)
+    short = TranscriptionResult(
+        language="en", duration=10.0, model="small",
+        segments=[Segment(id=0, start=0.0, end=10.0, text="Entropy is a measure of disorder.")],
+    )
+
+    generation.generate_summary(short, title="Entropy")
+    prompt = provider.prompts[-1]
+    for heading in ("Overview", "Main Ideas", "Key Terms and Concepts", "Examples and Applications", "Key Takeaways", "Worth Revisiting"):
+        assert heading in prompt
+    assert "TIMESTAMPED EVIDENCE CARDS" in prompt
+    assert "garbled name or term" in prompt
 
 
 def test_provider_errors_propagate(monkeypatch):

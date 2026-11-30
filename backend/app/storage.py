@@ -185,7 +185,9 @@ def write_status(status: JobStatus) -> JobStatus:
     """
     directory = job_dir(status.job_id, create=True)
     target = directory / STATUS_FILENAME
-    payload = status.model_dump_json(indent=2)
+    # Keep the persisted/API key "json" while the Python attribute avoids
+    # shadowing Pydantic's BaseModel.json method.
+    payload = status.model_dump_json(indent=2, by_alias=True)
 
     handle = tempfile.NamedTemporaryFile(
         "w", encoding="utf-8", dir=directory, prefix=".status-", suffix=".tmp", delete=False
@@ -233,7 +235,8 @@ def refresh_artifact_flags(status: JobStatus) -> None:
     for kind, (filename, _, _) in ARTIFACTS.items():
         path = directory / filename
         present = path.is_file() and path.stat().st_size > 0
-        setattr(status.artifacts, kind, present)
+        field_name = "transcript_json" if kind == "json" else kind
+        setattr(status.artifacts, field_name, present)
 
 
 # ------------------------------------------------------------------ listing

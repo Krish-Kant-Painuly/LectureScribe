@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 import threading
 import time
@@ -52,6 +53,16 @@ def initialize() -> None:
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS job_owners_user_idx ON job_owners(user_id);
+            CREATE TABLE IF NOT EXISTS ask_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL REFERENCES job_owners(job_id) ON DELETE CASCADE,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+                content TEXT NOT NULL,
+                sources_json TEXT NOT NULL DEFAULT '[]',
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ask_messages_job_idx ON ask_messages(job_id, id);
             CREATE TABLE IF NOT EXISTS login_attempts (
                 attempt_key TEXT PRIMARY KEY,
                 window_started INTEGER NOT NULL,
@@ -62,6 +73,13 @@ def initialize() -> None:
                 value TEXT NOT NULL
             );
             """
+            )
+            # Enforce the configured session lifetime for sessions issued by
+            # earlier app versions too, without extending any shorter expiry.
+            session_lifetime = max(1, settings.AUTH_SESSION_DAYS) * 24 * 60 * 60
+            db.execute(
+                "UPDATE sessions SET expires_at = MIN(expires_at, created_at + ?)",
+                (session_lifetime,),
             )
         _initialized_path = path
 
@@ -185,3 +203,45 @@ def claim_legacy_jobs(user_id: int, job_ids: list[str]) -> None:
             return
         db.executemany("INSERT OR IGNORE INTO job_owners(job_id, user_id) VALUES (?, ?)", [(job_id, user_id) for job_id in job_ids])
         db.execute("INSERT INTO app_meta(key, value) VALUES ('legacy_jobs_claimed', '1')")
+
+
+def list_ask_messages(job_id: str, user_id: int, limit: int = 100) -> list[dict]:
+    initialize()
+    with connect() as db:
+        rows = db.execute(
+            "SELECT id, role, content, sources_json, created_at FROM ask_messages "
+            "WHERE job_id = ? AND user_id = ? ORDER BY id DESC LIMIT ?",
+            (job_id, user_id, limit),
+        ).fetchall()
+    messages = [
+        {
+            "message_id": row["id"],
+            "role": row["role"],
+            "content": row["content"],
+            "sources": json.loads(row["sources_json"]),
+            "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(row["created_at"])),
+        }
+        for row in reversed(rows)
+    ]
+    return messages
+
+
+def save_ask_turn(job_id: str, user_id: int, question: str, answer: str, sources: list[dict]) -> tuple[dict, dict]:
+    initialize()
+    created_at = int(time.time())
+    with connect() as db:
+        cursor = db.execute(
+            "INSERT INTO ask_messages(job_id, user_id, role, content, sources_json, created_at) VALUES (?, ?, 'user', ?, '[]', ?)",
+            (job_id, user_id, question, created_at),
+        )
+        user_id_msg = cursor.lastrowid
+        cursor = db.execute(
+            "INSERT INTO ask_messages(job_id, user_id, role, content, sources_json, created_at) VALUES (?, ?, 'assistant', ?, ?, ?)",
+            (job_id, user_id, answer, json.dumps(sources, ensure_ascii=False), created_at),
+        )
+        assistant_id_msg = cursor.lastrowid
+    created = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(created_at))
+    return (
+        {"message_id": user_id_msg, "role": "user", "content": question, "sources": [], "created_at": created},
+        {"message_id": assistant_id_msg, "role": "assistant", "content": answer, "sources": sources, "created_at": created},
+    )

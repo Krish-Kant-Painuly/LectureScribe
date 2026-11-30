@@ -1,4 +1,4 @@
-import { Account, HistoryItem, JobStatus, Transcript } from "./types";
+import { Account, AskMessage, HistoryItem, JobStatus, Transcript } from "./types";
 
 const localApiHost = typeof window !== "undefined" && window.location.hostname === "localhost" ? "localhost" : "127.0.0.1";
 const API_URL = process.env.NEXT_PUBLIC_API_URL || `http://${localApiHost}:8000`;
@@ -28,6 +28,8 @@ export const api = {
   history: () => request<{jobs: HistoryItem[]}>("/api/jobs"),
   generate: (id: string, kind: "notes" | "summary") => request(`/api/jobs/${id}/generate/${kind}`, { method: "POST" }),
   content: (id: string, kind: "notes" | "summary") => request<{content:string}>(`/api/jobs/${id}/content/${kind}`),
+  askHistory: (id: string) => request<{messages: AskMessage[]}>(`/api/jobs/${id}/ask`),
+  askQuestion: (id: string, question: string) => request<{user_message: AskMessage; assistant_message: AskMessage}>(`/api/jobs/${id}/ask`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }) }),
   download: (id: string, kind: string) => `${API_URL}/api/jobs/${id}/download/${kind}`,
   media: (id: string) => `${API_URL}/api/jobs/${id}/media`,
 };
