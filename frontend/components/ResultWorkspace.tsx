@@ -3,14 +3,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  ArrowLeft,
   Check,
   CircleAlert,
   Download,
   FileText,
+  FileAudio,
   LoaderCircle,
   MessageCircle,
   Play,
   RefreshCw,
+  Square,
   Sparkles,
   StickyNote,
   Subtitles,
@@ -23,6 +26,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { api } from "../lib/api";
+import { isAudioMedia } from "../lib/media";
 import { JobStatus, Segment, Transcript } from "../lib/types";
 import { YouTubePlayer, type YouTubePlayerHandle } from "./YouTubePlayer";
 import { AskAI } from "./AskAI";
@@ -73,12 +77,14 @@ export function ResultWorkspace({
   job,
   transcript,
   onRefresh,
+  onBack,
   onDelete,
   deleting,
 }: {
   job: JobStatus;
   transcript: Transcript | null;
   onRefresh: () => void;
+  onBack: () => void;
   onDelete: () => void;
   deleting: boolean;
 }) {
@@ -90,7 +96,8 @@ export function ResultWorkspace({
   const [generating, setGenerating] = useState(false);
   const tabBusy = generating || (tab !== "ask" && ["running", "pending"].includes(job.stages[tab].status));
 
-  const mediaRef = useRef<HTMLVideoElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
   const youtubePlayerRef = useRef<YouTubePlayerHandle>(null);
   const transcriptPaneRef = useRef<HTMLDivElement>(null);
 
@@ -234,11 +241,10 @@ export function ResultWorkspace({
       youtubePlayerRef.current?.seekTo(seconds);
       return;
     }
-    if (!mediaRef.current) return;
-
-    mediaRef.current.currentTime = seconds;
-
-    mediaRef.current.play().catch(() => undefined);
+    const media = isAudioMedia(job) ? audioRef.current : videoRef.current;
+    if (!media) return;
+    media.currentTime = seconds;
+    media.play().catch(() => undefined);
   };
 
   const downloadText = async () => {
@@ -292,9 +298,13 @@ export function ResultWorkspace({
         </div>
 
         <div className="result-actions">
+          <button className="secondary-button" onClick={onBack}>
+            <ArrowLeft size={15} />
+            Back
+          </button>
           <button className="secondary-button delete-recording-button" disabled={deleting} onClick={onDelete}>
             <Trash2 size={15} />
-            {deleting ? "Deleting..." : "Delete recording"}
+            {deleting ? "Deleting…" : "Delete"}
           </button>
         </div>
       </div>
@@ -313,9 +323,21 @@ export function ResultWorkspace({
                 <p>Video preview unavailable.</p>
                 <a href="https://www.youtube.com" target="_blank" rel="noreferrer">Open YouTube</a>
               </div>
+            ) : isAudioMedia(job) ? (
+              <div className="audio-playback">
+                <div className="audio-playback-title"><FileAudio size={22} /><div><small>AUDIO RECORDING</small><strong>{job.filename}</strong></div></div>
+                <audio
+                  ref={audioRef}
+                  controls
+                  preload="metadata"
+                  crossOrigin="use-credentials"
+                  src={api.media(job.job_id)}
+                  onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+                />
+              </div>
             ) : (
               <video
-                ref={mediaRef}
+                ref={videoRef}
                 controls
                 preload="metadata"
                 crossOrigin="use-credentials"
@@ -324,7 +346,7 @@ export function ResultWorkspace({
               />
             )}
             <div className="media-caption">
-              <span>{job.source_type === "youtube" ? "YouTube playback" : "Playback"}</span>
+              <span>{job.source_type === "youtube" ? "YouTube playback" : isAudioMedia(job) ? "Audio playback" : "Playback"}</span>
               <strong>Click any line below to jump through the recording</strong>
             </div>
           </div>
@@ -393,10 +415,10 @@ export function ResultWorkspace({
                     title={`Replace the current ${tab} with a newly generated one`}
                   >
                     <RefreshCw size={14} className={tabBusy ? "spin" : ""} />
-                    {tabBusy ? `Regenerating ${tab}...` : `Regenerate ${tab}`}
+                    {tabBusy ? "Regenerating…" : "Regenerate"}
                   </button>
                 )}
-                <button className="download-text" onClick={downloadText}><Download size={15} /> Download {tab}</button>
+                <button className="download-text" onClick={downloadText}><Download size={15} /> Download</button>
               </div>
             )}
           </div>
@@ -462,8 +484,12 @@ export function ResultWorkspace({
 
 export function ProcessingWorkspace({
   job,
+  onCancel,
+  cancelling,
 }: {
   job: JobStatus;
+  onCancel: () => void;
+  cancelling: boolean;
 }) {
   return (
     <div className="processing-view">
@@ -503,6 +529,23 @@ export function ProcessingWorkspace({
           state={job.stages.artifacts.status}
         />
       </div>
+
+      <button className="secondary-button cancel-transcription-button" type="button" onClick={onCancel} disabled={cancelling}>
+        <Square size={15} />
+        {cancelling ? "Stopping transcription…" : "Stop transcription"}
+      </button>
+    </div>
+  );
+}
+
+export function CancelledWorkspace({ job, onReset }: { job: JobStatus; onReset: () => void }) {
+  return (
+    <div className="error-view">
+      <div className="error-mark"><Square size={25} /></div>
+      <div className="eyebrow">TRANSCRIPTION STOPPED</div>
+      <h1>Your transcription was stopped.</h1>
+      <p>You can choose another {job.source_type === "youtube" ? "YouTube video" : "recording"} whenever you’re ready.</p>
+      <button className="primary-button" onClick={onReset}>Choose another recording</button>
     </div>
   );
 }

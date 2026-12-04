@@ -23,6 +23,7 @@ from app.errors import (
     AppError,
     ArtifactNotFound,
     InvalidUpload,
+    JobCancelled,
     JobNotComplete,
     ProcessingFailure,
 )
@@ -58,6 +59,7 @@ class JobManager:
         self._ask_index_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ask-index")
         self._indexing_jobs: set[str] = set()
         self._running_derived: set[tuple[str, str]] = set()
+        self._cancel_events: dict[str, threading.Event] = {}
         self._guard = threading.Lock()
         self._shutdown = False
 
@@ -80,6 +82,7 @@ class JobManager:
             )
             self._ask_index_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ask-index")
             self._indexing_jobs.clear()
+            self._cancel_events.clear()
             self._shutdown = False
 
     def shutdown(self) -> None:
@@ -147,17 +150,27 @@ class JobManager:
         return reaped
 
     # ---------------------------------------------------------------- upload
-    def validate_filename(self, filename: str) -> str:
+    def validate_filename(self, filename: str, media_type: str = "video") -> str:
         extension = storage.normalize_extension(filename)
         if not extension:
             raise InvalidUpload("That file has no extension, so its type cannot be determined.")
-        if extension not in settings.allowed_extensions:
-            allowed = ", ".join(sorted(settings.allowed_extensions))
-            raise InvalidUpload(f"{extension} files are not supported. Try one of: {allowed}")
+        if media_type == "audio":
+            supported = settings.allowed_audio_extensions
+            media_label = "audio"
+        else:
+            supported = settings.allowed_video_extensions
+            media_label = "video"
+        if extension not in supported:
+            allowed = ", ".join(sorted(supported))
+            raise InvalidUpload(f"{extension} is not a supported {media_label} format. Try one of: {allowed}")
         return extension
 
-    def create_job(self, filename: str, stream: BinaryIO, owner_id: int | None = None) -> JobStatus:
-        extension = self.validate_filename(filename)
+    def create_job(
+        self, filename: str, stream: BinaryIO, owner_id: int | None = None, media_type: str = "video"
+    ) -> JobStatus:
+        if media_type not in ("audio", "video"):
+            raise InvalidUpload("Choose either a video or audio file.")
+        extension = self.validate_filename(filename, media_type)
         job_id = storage.new_job_id()
         storage.job_dir(job_id, create=True)
 
@@ -170,6 +183,7 @@ class JobManager:
             progress=PROGRESS["queued"],
             message="Queued for processing",
             filename=filename,
+            source_type="audio" if media_type == "audio" else "upload",
             media_ext=extension,
             size_bytes=size,
             created_at=now,
@@ -186,6 +200,8 @@ class JobManager:
             database.assign_job(job_id, owner_id)
 
         log.info("job_created", job_id=job_id, size_bytes=size, ext=extension)
+        with self._guard:
+            self._cancel_events[job_id] = threading.Event()
         self._executor.submit(self._process, job_id)
         return status
 
@@ -213,6 +229,8 @@ class JobManager:
         storage.write_status(status)
         if owner_id is not None:
             database.assign_job(job_id, owner_id)
+        with self._guard:
+            self._cancel_events[job_id] = threading.Event()
         self._executor.submit(self._process_youtube, job_id, url, video_id)
         log.info("youtube_job_created", job_id=job_id, video_id=video_id)
         return status
@@ -220,6 +238,8 @@ class JobManager:
     # -------------------------------------------------------------- pipeline
     def _set_stage(self, job_id: str, stage_name: str, stage_status: str, message: str | None = None) -> None:
         def mutate(current: JobStatus) -> None:
+            if current.state == "cancelled":
+                return
             stage = getattr(current.stages, stage_name)
             stage.status = stage_status
             stage.message = message
@@ -229,6 +249,8 @@ class JobManager:
 
     def _set_state(self, job_id: str, state: str, progress: int, message: str) -> None:
         def mutate(current: JobStatus) -> None:
+            if current.state == "cancelled":
+                return
             current.state = state  # type: ignore[assignment]
             current.progress = progress
             current.message = message
@@ -238,6 +260,8 @@ class JobManager:
 
     def _fail(self, job_id: str, error: AppError, stage_name: str | None = None) -> None:
         def mutate(current: JobStatus) -> None:
+            if current.state == "cancelled":
+                return
             current.state = "failed"
             current.message = "Processing failed"
             current.error = ErrorInfo(code=error.code, message=error.message, details=error.details)
@@ -252,6 +276,50 @@ class JobManager:
         except AppError:
             log.error("status_write_failed_during_failure", job_id=job_id)
         log.error("job_failed", job_id=job_id, code=error.code)
+
+    def _cancel_event(self, job_id: str) -> threading.Event:
+        with self._guard:
+            return self._cancel_events.setdefault(job_id, threading.Event())
+
+    def _check_cancelled(self, job_id: str) -> None:
+        if self._cancel_event(job_id).is_set():
+            raise JobCancelled()
+
+    def _clean_cancelled_artifacts(self, job_id: str) -> None:
+        directory = storage.job_dir(job_id)
+        for filename in ("transcript.txt", "transcript.srt", "transcript.json", "audio.wav"):
+            try:
+                (directory / filename).unlink(missing_ok=True)
+            except OSError as exc:
+                log.warning("cancelled_artifact_cleanup_failed", job_id=job_id, file=filename, reason=type(exc).__name__)
+
+    def cancel_job(self, job_id: str) -> JobStatus:
+        """Mark an active transcription cancelled and signal its worker."""
+        with self._guard:
+            current = storage.read_status(job_id)
+            if current.state == "cancelled" or current.state not in ACTIVE_STATES:
+                return current
+            event = self._cancel_events.setdefault(job_id, threading.Event())
+            event.set()
+
+            def mark_cancelled(status: JobStatus) -> None:
+                if status.state not in ACTIVE_STATES:
+                    return
+                status.state = "cancelled"
+                status.message = "Transcription stopped"
+                status.error = None
+                for stage in (status.stages.audio, status.stages.transcription, status.stages.artifacts):
+                    if stage.status in ("pending", "running"):
+                        stage.status = "idle"
+                        stage.message = "Stopped by user"
+                        stage.updated_at = storage.utc_now()
+                status.artifacts.txt = False
+                status.artifacts.srt = False
+                status.artifacts.transcript_json = False
+
+            cancelled = storage.update_status(job_id, mark_cancelled)
+        log.info("job_cancelled", job_id=job_id)
+        return cancelled
 
     def delete_job(self, job_id: str) -> None:
         """Delete a finished job without racing a processing or AI worker."""
@@ -271,12 +339,14 @@ class JobManager:
         """The whole core pipeline. Runs in a worker thread."""
         stage = "audio"
         try:
+            self._check_cancelled(job_id)
             media = storage.media_path(job_id)
 
             # ---- stage 1: normalize audio
             self._set_state(job_id, "extracting_audio", PROGRESS["extracting_audio"], "Extracting audio")
             self._set_stage(job_id, "audio", "running")
-            info = audio.extract_audio(media, storage.audio_path(job_id))
+            info = audio.extract_audio(media, storage.audio_path(job_id), cancel_event=self._cancel_event(job_id))
+            self._check_cancelled(job_id)
             self._set_stage(job_id, "audio", "ready", f"{info.sample_rate} Hz mono WAV")
 
             def mutate_duration(current: JobStatus) -> None:
@@ -293,6 +363,8 @@ class JobManager:
             reported = {"value": PROGRESS["transcribe_start"]}
 
             def on_progress(fraction: float) -> None:
+                if self._cancel_event(job_id).is_set():
+                    return
                 value = PROGRESS["transcribe_start"] + int(span * max(0.0, min(1.0, fraction)))
                 # Only write when the number actually moves, to avoid disk churn.
                 if value <= reported["value"]:
@@ -308,8 +380,10 @@ class JobManager:
                     pass
 
             result = transcription.transcribe(
-                storage.audio_path(job_id), duration_hint=info.duration, on_progress=on_progress
+                storage.audio_path(job_id), duration_hint=info.duration, on_progress=on_progress,
+                cancel_event=self._cancel_event(job_id),
             )
+            self._check_cancelled(job_id)
             self._set_stage(
                 job_id, "transcription", "ready", f"{len(result.segments)} segments, language: {result.language}"
             )
@@ -320,6 +394,7 @@ class JobManager:
                 job_id, "generating_artifacts", PROGRESS["generating_artifacts"], "Writing transcript files"
             )
             self._set_stage(job_id, "artifacts", "running")
+            self._check_cancelled(job_id)
             transcripts.write_all(
                 storage.job_dir(job_id),
                 result,
@@ -334,9 +409,12 @@ class JobManager:
                 },
             )
             self._set_stage(job_id, "artifacts", "ready", "TXT, SRT and JSON written")
+            self._check_cancelled(job_id)
 
             # ---- done
             def finish(current: JobStatus) -> None:
+                if current.state == "cancelled":
+                    return
                 storage.refresh_artifact_flags(current)
                 current.state = "completed"
                 current.progress = PROGRESS["completed"]
@@ -353,17 +431,31 @@ class JobManager:
 
         except AppError as exc:
             self._fail(job_id, exc, stage)
+        except JobCancelled:
+            self._clean_cancelled_artifacts(job_id)
+            log.info("job_worker_stopped", job_id=job_id)
         except Exception as exc:  # noqa: BLE001 - never let a thread die silently
             log.error("job_crashed", job_id=job_id, reason=type(exc).__name__)
             self._fail(job_id, ProcessingFailure(), stage)
+        finally:
+            with self._guard:
+                self._cancel_events.pop(job_id, None)
 
     def _process_youtube(self, job_id: str, url: str, video_id: str) -> None:
         """Fetch a YouTube caption track and write the standard transcript artifacts."""
         stage = "transcription"
         try:
+            self._check_cancelled(job_id)
             self._set_state(job_id, "transcribing", PROGRESS["transcribe_start"], "Preparing YouTube transcript")
             self._set_stage(job_id, "transcription", "running", "Finding available transcript data")
-            captions = fetch_youtube_captions(url, video_id, settings.WHISPER_LANGUAGE or "en")
+            log.info("youtube_caption_fetch_started", job_id=job_id, video_id=video_id)
+            captions = fetch_youtube_captions(
+                url,
+                video_id,
+                settings.WHISPER_LANGUAGE or "en",
+                cancel_event=self._cancel_event(job_id),
+            )
+            self._check_cancelled(job_id)
             result = captions.result
 
             def update_source(current: JobStatus) -> None:
@@ -384,6 +476,7 @@ class JobManager:
                 job_id, "generating_artifacts", PROGRESS["generating_artifacts"], "Writing transcript files"
             )
             self._set_stage(job_id, "artifacts", "running")
+            self._check_cancelled(job_id)
             transcripts.write_all(
                 storage.job_dir(job_id),
                 result,
@@ -398,8 +491,11 @@ class JobManager:
                 },
             )
             self._set_stage(job_id, "artifacts", "ready", "TXT, SRT and JSON written")
+            self._check_cancelled(job_id)
 
             def finish(current: JobStatus) -> None:
+                if current.state == "cancelled":
+                    return
                 storage.refresh_artifact_flags(current)
                 current.state = "completed"
                 current.progress = PROGRESS["completed"]
@@ -416,9 +512,15 @@ class JobManager:
             log.info("youtube_job_completed", job_id=job_id, video_id=video_id, segments=len(result.segments))
         except AppError as exc:
             self._fail(job_id, exc, stage)
+        except JobCancelled:
+            self._clean_cancelled_artifacts(job_id)
+            log.info("youtube_job_worker_stopped", job_id=job_id, video_id=video_id)
         except Exception as exc:  # noqa: BLE001 - keep worker failures visible in status
             log.error("youtube_job_crashed", job_id=job_id, reason=type(exc).__name__)
             self._fail(job_id, ProcessingFailure("We couldn't create a transcript for this video. Try another public YouTube video."), stage)
+        finally:
+            with self._guard:
+                self._cancel_events.pop(job_id, None)
 
     # --------------------------------------------------------------- derived
     def request_derived(self, job_id: str, kind: str) -> JobStatus:

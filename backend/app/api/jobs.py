@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
 from app import database, storage, transcripts
 from app.api.auth import current_user
+from app.cancellation import RequestCancelled, cancel_ask, finish_ask, register_ask
 from app.errors import ArtifactNotFound, JobNotComplete, JobNotFound
 from app.jobs import job_manager
 from app.logging import get_logger
@@ -43,6 +45,7 @@ def list_jobs(limit: int | None = Query(default=None, ge=1, le=10_000), user: di
                 filename=item.filename,
                 source_type=item.source_type,
                 youtube_video_id=item.youtube_video_id,
+                media_ext=item.media_ext,
                 state=item.state,
                 progress=item.progress,
                 created_at=item.created_at,
@@ -63,6 +66,13 @@ def _require_owner(job_id: str, user: dict) -> None:
 def get_job(job_id: str, user: dict = Depends(current_user)) -> JobStatus:
     _require_owner(job_id, user)
     return storage.read_status(job_id)
+
+
+@router.post("/{job_id}/cancel", response_model=JobStatus)
+def cancel_job(job_id: str, user: dict = Depends(current_user)) -> JobStatus:
+    """Stop an active upload or YouTube transcription."""
+    _require_owner(job_id, user)
+    return job_manager.cancel_job(job_id)
 
 
 @router.delete("/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -138,13 +148,34 @@ def get_ask_history(job_id: str, user: dict = Depends(current_user)) -> AskHisto
 @router.post("/{job_id}/ask", response_model=AskTurnResponse)
 def ask_about_job(job_id: str, request: AskQuestionRequest, user: dict = Depends(current_user)) -> AskTurnResponse:
     _require_owner(job_id, user)
-    history = database.list_ask_messages(job_id, user["id"], limit=20)
-    answer, sources = answer_question(job_id, request.question, history)
-    user_message, assistant_message = database.save_ask_turn(
-        job_id,
-        user["id"],
-        request.question,
-        answer,
-        [source.model_dump() for source in sources],
-    )
-    return AskTurnResponse(user_message=user_message, assistant_message=assistant_message)
+    request_id = str(request.request_id) if request.request_id else None
+    cancellation = register_ask(job_id, request_id) if request_id else None
+    try:
+        history = database.list_ask_messages(job_id, user["id"], limit=20)
+        answer, sources = answer_question(job_id, request.question, history, cancellation)
+        if cancellation is not None:
+            cancellation.raise_if_cancelled()
+        user_message, assistant_message = database.save_ask_turn(
+            job_id,
+            user["id"],
+            request.question,
+            answer,
+            [source.model_dump() for source in sources],
+        )
+        return AskTurnResponse(user_message=user_message, assistant_message=assistant_message)
+    except RequestCancelled:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    finally:
+        if request_id and cancellation is not None:
+            finish_ask(job_id, request_id, cancellation)
+
+
+@router.post("/{job_id}/ask/{request_id}/cancel", status_code=status.HTTP_204_NO_CONTENT)
+def cancel_ask_generation(
+    job_id: str,
+    request_id: UUID,
+    user: dict = Depends(current_user),
+) -> Response:
+    _require_owner(job_id, user)
+    cancel_ask(job_id, str(request_id))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

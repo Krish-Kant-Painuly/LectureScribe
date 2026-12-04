@@ -64,7 +64,7 @@ class Settings(BaseSettings):
     # ----------------------------------------------------------------- ai
     AI_PROVIDER: str = "gemini"  # gemini | ollama | none
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta"
     GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
@@ -98,6 +98,16 @@ class Settings(BaseSettings):
                 ext = f".{ext}"
             out.add(ext)
         return out
+
+    @property
+    def allowed_video_extensions(self) -> set[str]:
+        video = {".mp4", ".mkv", ".mov", ".webm", ".avi"}
+        return self.allowed_extensions & video
+
+    @property
+    def allowed_audio_extensions(self) -> set[str]:
+        audio = {".mp3", ".wav", ".m4a", ".flac", ".ogg"}
+        return self.allowed_extensions & audio
 
     @property
     def data_root(self) -> Path:

@@ -23,6 +23,10 @@ class AppError(Exception):
         return {"error": {"code": self.code, "message": self.message, "details": self.details}}
 
 
+class JobCancelled(Exception):
+    """Internal signal used to stop a cooperative transcription worker."""
+
+
 class InvalidUpload(AppError):
     code = "INVALID_UPLOAD"
     http_status = 400

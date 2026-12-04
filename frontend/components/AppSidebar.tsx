@@ -1,10 +1,10 @@
 "use client";
 
-import { PanelLeftClose, PanelLeftOpen, History, House, Subtitles, UserRound, Youtube } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen, History, House, Subtitles, UserRound, Youtube, AudioLines } from "lucide-react";
 import { Logo } from "./Logo";
 import type { Account } from "../lib/types";
 
-export type AppView = "home" | "video" | "youtube" | "recent";
+export type AppView = "home" | "video" | "audio" | "youtube" | "recent";
 
 export function AppSidebar({
   open,
@@ -45,6 +45,9 @@ export function AppSidebar({
         </button>
         <button className={activeView === "video" ? "active" : ""} aria-current={activeView === "video" ? "page" : undefined} onClick={() => onNavigate("video")}>
           <Subtitles size={17} /><span>Video to Text</span>
+        </button>
+        <button className={activeView === "audio" ? "active" : ""} aria-current={activeView === "audio" ? "page" : undefined} onClick={() => onNavigate("audio")}>
+          <AudioLines size={17} /><span>Audio to Text</span>
         </button>
         <button className={activeView === "youtube" ? "active" : ""} aria-current={activeView === "youtube" ? "page" : undefined} onClick={() => onNavigate("youtube")}>
           <Youtube size={17} /><span>YouTube Video to Text</span>

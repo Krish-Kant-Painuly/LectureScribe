@@ -1,10 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BookOpen, CheckCircle2, Command, Info, PanelLeftClose, PanelLeftOpen, ShieldCheck } from "lucide-react";
 
 import { AppSidebar, type AppView } from "../components/AppSidebar";
-import { FailedWorkspace, ProcessingWorkspace, ResultWorkspace } from "../components/ResultWorkspace";
+import { CancelledWorkspace, FailedWorkspace, ProcessingWorkspace, ResultWorkspace } from "../components/ResultWorkspace";
 import { HomeLanding } from "../components/HomeLanding";
 import { RecentWorkPage } from "../components/RecentWorkPage";
 import { SignInDialog } from "../components/SignInDialog";
@@ -12,6 +12,7 @@ import { SignOutDialog } from "../components/SignOutDialog";
 import { UploadPanel } from "../components/UploadPanel";
 import { YouTubeIntake } from "../components/YouTubeIntake";
 import { api } from "../lib/api";
+import { sourceView } from "../lib/media";
 import { Account, HistoryItem, JobStatus, Transcript } from "../lib/types";
 
 export default function Home() {
@@ -20,6 +21,8 @@ export default function Home() {
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [notice, setNotice] = useState<{ message: string; kind: "success" | "error" } | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const cancellingJobRef = useRef<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [activeView, setActiveView] = useState<AppView>("home");
   const [signInOpen, setSignInOpen] = useState(false);
@@ -55,7 +58,7 @@ export default function Home() {
       url.searchParams.delete("jobId");
     } else {
       url.searchParams.set("view", view);
-      if (view === "video" && jobId) url.searchParams.set("jobId", jobId);
+      if ((view === "video" || view === "audio" || view === "youtube") && jobId) url.searchParams.set("jobId", jobId);
       else url.searchParams.delete("jobId");
     }
     const nextUrl = `${url.pathname}${url.search}${url.hash}`;
@@ -66,28 +69,20 @@ export default function Home() {
     }
     setNotice(null);
     if (view === "recent") loadHistory();
-    if (view === "video" && jobId) loadJob(jobId);
-    if (view !== "video" || !jobId) {
-      setJob(null);
-      setTranscript(null);
-    }
+    if ((view === "video" || view === "audio" || view === "youtube") && jobId) loadJob(jobId);
   }, [loadHistory, loadJob]);
 
   const syncFromBrowserHistory = useCallback(() => {
     const params = new URLSearchParams(window.location.search);
     const requestedView = params.get("view");
-    const view: AppView = requestedView === "video" || requestedView === "youtube" || requestedView === "recent" ? requestedView : "home";
-    const jobId = view === "video" ? params.get("jobId") : null;
+    const view: AppView = requestedView === "video" || requestedView === "audio" || requestedView === "youtube" || requestedView === "recent" ? requestedView : "home";
+    const jobId = view === "video" || view === "audio" || view === "youtube" ? params.get("jobId") : null;
     setActiveView(view);
     setNotice(null);
     if (view === "recent") loadHistory();
     if (jobId && authReady) {
       if (account) loadJob(jobId);
       else setSignInOpen(true);
-    }
-    else if (view !== "video" || !jobId) {
-      setJob(null);
-      setTranscript(null);
     }
   }, [account, authReady, loadHistory, loadJob]);
 
@@ -127,12 +122,13 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (!job || job.state === "failed") return;
+    if (!job || job.state === "failed" || job.state === "cancelled") return;
     const derivedRunning = [job.stages.summary.status, job.stages.notes.status]
       .some((stage) => stage === "running" || stage === "pending");
     if (job.state === "completed" && !derivedRunning) return;
     const timer = window.setInterval(() => {
       api.status(job.job_id).then((next) => {
+        if (cancellingJobRef.current === job.job_id && next.state !== "cancelled") return;
         setJob(next);
         if (next.state === "completed" && job.state !== "completed") {
           api.transcript(job.job_id).then(setTranscript);
@@ -143,15 +139,16 @@ export default function Home() {
     return () => window.clearInterval(timer);
   }, [job, loadHistory, showNotice]);
 
-  const upload = async (file: File) => {
+  const upload = async (file: File, mediaType: "video" | "audio") => {
     if (!account) { setSignInOpen(true); return; }
     setNotice(null);
     try {
-      const created = await api.upload(file);
+      const created = await api.upload(file, mediaType);
       setJob({
         job_id: created.job_id,
         state: "queued",
         filename: file.name,
+        source_type: created.source_type,
         progress: 3,
         message: "Queued for processing",
         artifacts: { txt: false, srt: false, json: false, notes: false, summary: false },
@@ -164,13 +161,13 @@ export default function Home() {
         },
         warnings: [],
         version: 2,
-        media_ext: "",
+        media_ext: `.${file.name.split(".").pop()?.toLowerCase() || ""}`,
         size_bytes: file.size,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       });
       setTranscript(null);
-      navigate("video", created.job_id, true);
+      navigate(mediaType, created.job_id, true);
       loadHistory();
     } catch (error) {
       showNotice(error instanceof Error ? error.message : "Upload failed", "error");
@@ -181,7 +178,6 @@ export default function Home() {
     if (!account) { setSignInOpen(true); return; }
     setNotice(null);
     const created = await api.youtube(url);
-    navigate("video", created.job_id);
     const now = new Date().toISOString();
     setJob({
       version: 2,
@@ -207,32 +203,55 @@ export default function Home() {
       warnings: [],
     });
     setTranscript(null);
+    navigate("youtube", created.job_id);
     loadHistory();
-    loadJob(created.job_id);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const reset = () => {
+    cancellingJobRef.current = null;
     setJob(null);
     setTranscript(null);
     setNotice(null);
     loadHistory();
   };
 
+  const cancelTranscription = async (jobId: string) => {
+    cancellingJobRef.current = jobId;
+    setCancellingId(jobId);
+    setNotice(null);
+    try {
+      const updated = await api.cancelJob(jobId);
+      setJob(updated);
+      if (updated.state === "completed") {
+        loadJob(jobId);
+        return;
+      }
+      if (updated.state === "cancelled") setTranscript(null);
+      showNotice(updated.state === "cancelled" ? "Transcription stopped." : "This transcription has already finished.");
+    } catch (error) {
+      cancellingJobRef.current = null;
+      showNotice(error instanceof Error ? error.message : "Could not stop this transcription.", "error");
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
   const removeRecording = async (jobId: string, filename: string) => {
     if (!window.confirm(`Delete “${filename}” and its saved recording, transcript, notes, and summary? This cannot be undone.`)) return;
-    const wasOpen = job?.job_id === jobId;
-    if (wasOpen) {
+    const isCurrentJob = job?.job_id === jobId;
+    const wasVisible = Boolean(isCurrentJob && job && activeView === sourceView(job));
+    if (isCurrentJob) {
       setJob(null);
       setTranscript(null);
     }
     setDeletingId(jobId);
     setNotice(null);
     try {
-      if (wasOpen) await new Promise<void>((resolve) => window.setTimeout(resolve, 50));
+      if (wasVisible) await new Promise<void>((resolve) => window.setTimeout(resolve, 50));
       await api.deleteJob(jobId);
       setHistory((items) => items.filter((item) => item.job_id !== jobId));
-      if (wasOpen) navigate("video", undefined, true);
+      if (wasVisible && job) navigate(sourceView(job), undefined, true);
       showNotice(`Deleted ${filename}.`);
       loadHistory();
     } catch (error) {
@@ -269,14 +288,19 @@ export default function Home() {
       job={job}
       transcript={transcript}
       onRefresh={() => loadJob(job.job_id)}
+      onBack={() => returnToIntake(sourceView(job))}
       onDelete={() => removeRecording(job.job_id, job.filename)}
       deleting={deletingId === job.job_id}
     />
   ) : job?.state === "failed" ? (
-    <FailedWorkspace job={job} onReset={() => { reset(); navigate(job.source_type === "youtube" ? "youtube" : "video"); }} />
+    <FailedWorkspace job={job} onReset={() => { reset(); navigate(sourceView(job)); }} />
+  ) : job?.state === "cancelled" ? (
+    <CancelledWorkspace job={job} onReset={() => { reset(); navigate(sourceView(job)); }} />
   ) : job ? (
-    <ProcessingWorkspace job={job} />
-  ) : (
+    <ProcessingWorkspace job={job} onCancel={() => cancelTranscription(job.job_id)} cancelling={cancellingId === job.job_id} />
+  ) : null;
+
+  const uploadIntake = (
     <div className="home-content">
       <div className="hero-copy">
         <div className="eyebrow">A QUIETER WAY TO STUDY</div>
@@ -284,7 +308,7 @@ export default function Home() {
         <p>Drop in a recording. Get the words, the structure and the bits worth remembering.</p>
         <div className="hero-proof"><span><ShieldCheck size={16} /> Your work stays private</span><span><CheckCircle2 size={16} /> Sign in to save recordings</span></div>
       </div>
-      <UploadPanel onUpload={upload} authenticated={Boolean(account)} onAuthRequired={() => setSignInOpen(true)} />
+      <UploadPanel mediaType="video" onUpload={(file) => upload(file, "video")} authenticated={Boolean(account)} onAuthRequired={() => setSignInOpen(true)} />
       <div className="feature-row">
         <div><BookOpen size={18} /><strong>Transcript first</strong><span>Readable, timestamped, downloadable.</span></div>
         <div><Command size={18} /><strong>Study on demand</strong><span>Notes and summary when you ask.</span></div>
@@ -292,6 +316,46 @@ export default function Home() {
       </div>
     </div>
   );
+
+  const audioIntake = (
+    <div className="home-content">
+      <div className="hero-copy">
+        <div className="eyebrow">A QUIETER WAY TO STUDY</div>
+        <h1>Make your audio<br /><em>legible.</em></h1>
+        <p>Drop in an audio recording. Get the words, the structure and the bits worth remembering.</p>
+        <div className="hero-proof"><span><ShieldCheck size={16} /> Your work stays private</span><span><CheckCircle2 size={16} /> Sign in to save recordings</span></div>
+      </div>
+      <UploadPanel mediaType="audio" onUpload={(file) => upload(file, "audio")} authenticated={Boolean(account)} onAuthRequired={() => setSignInOpen(true)} />
+      <div className="feature-row">
+        <div><BookOpen size={18} /><strong>Transcript first</strong><span>Readable, timestamped, downloadable.</span></div>
+        <div><Command size={18} /><strong>Study on demand</strong><span>Notes and summary when you ask.</span></div>
+        <div><Info size={18} /><strong>Made for recordings</strong><span>Turn spoken audio into useful study material.</span></div>
+      </div>
+    </div>
+  );
+
+  const returnToIntake = (view: "video" | "audio" | "youtube") => {
+    if (job && sourceView(job) === view) {
+      setJob(null);
+      setTranscript(null);
+    }
+    navigate(view);
+  };
+
+  const navigateFromSidebar = (view: AppView) => {
+    if (view === "video" || view === "audio" || view === "youtube") {
+      const sameSourceJob = job && sourceView(job) === view;
+      if (sameSourceJob && (job.state === "completed" || job.state === "failed" || job.state === "cancelled")) {
+        setJob(null);
+        setTranscript(null);
+        navigate(view);
+        return;
+      }
+      navigate(view, sameSourceJob && job ? job.job_id : undefined);
+      return;
+    }
+    navigate(view);
+  };
 
   useEffect(() => {
     syncFromBrowserHistory();
@@ -302,7 +366,9 @@ export default function Home() {
   const currentView = activeView === "home" ? (
     <HomeLanding onStart={startTranscribing} onYoutube={() => navigate("youtube")} />
   ) : activeView === "video" ? (
-    transcriptionView
+    job && sourceView(job) === "video" ? transcriptionView : uploadIntake
+  ) : activeView === "audio" ? (
+    job && sourceView(job) === "audio" ? transcriptionView : audioIntake
   ) : activeView === "recent" ? (
     <RecentWorkPage
       items={history}
@@ -310,13 +376,25 @@ export default function Home() {
       onSignIn={() => setSignInOpen(true)}
       selected={job?.job_id}
       deletingId={deletingId}
-      onSelect={(item) => navigate("video", item.job_id)}
+      onSelect={(item) => navigate(sourceView(item), item.job_id)}
       onDelete={deleteRecording}
       onRename={renameRecording}
     />
   ) : (
-    <YouTubeIntake onSubmit={startYoutube} authenticated={Boolean(account)} onAuthRequired={() => setSignInOpen(true)} />
+    job && sourceView(job) === "youtube" ? transcriptionView : <YouTubeIntake onSubmit={startYoutube} authenticated={Boolean(account)} onAuthRequired={() => setSignInOpen(true)} />
   );
+
+  const isShowingCurrentJob = Boolean(job && activeView === sourceView(job));
+  const isProcessing = Boolean(job && ["queued", "extracting_audio", "transcribing", "generating_artifacts"].includes(job.state));
+  const mainStageClass = [
+    "main-stage",
+    job?.state === "completed" ? "result-stage" : "",
+    activeView === "recent" ? "recent-stage compact-top-stage" : "",
+    activeView === "video" && !isShowingCurrentJob ? "video-intake-stage compact-top-stage" : "",
+    activeView === "audio" && !isShowingCurrentJob ? "audio-intake-stage compact-top-stage" : "",
+    activeView === "youtube" && !isShowingCurrentJob ? "youtube-intake-stage compact-top-stage" : "",
+    isShowingCurrentJob && isProcessing ? "processing-stage compact-top-stage" : "",
+  ].filter(Boolean).join(" ");
 
   const toggleSidebar = () => setSidebarOpen((open) => !open);
 
@@ -326,7 +404,7 @@ export default function Home() {
         open={sidebarOpen}
         activeView={activeView}
         onToggle={toggleSidebar}
-        onNavigate={(view) => navigate(view)}
+        onNavigate={navigateFromSidebar}
         onSignIn={() => setSignInOpen(true)}
         account={account}
         onSignOut={() => setSignOutOpen(true)}
@@ -339,7 +417,7 @@ export default function Home() {
       </header>
       <div className={`app-layout ${sidebarOpen ? "sidebar-open" : "sidebar-collapsed"}`}>
         <button className="sidebar-scrim" aria-label="Close side panel" onClick={() => setSidebarOpen(false)} />
-        <section className={`main-stage ${job?.state === "completed" ? "result-stage" : ""}`}>
+        <section className={mainStageClass}>
           {notice && (
             <div className={`notice ${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"} aria-live="polite">
               {notice.kind === "success" ? <CheckCircle2 size={17} /> : <Info size={17} />}

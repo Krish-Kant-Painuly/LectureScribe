@@ -23,6 +23,7 @@ import httpx
 
 from app import storage, transcripts
 from app.ai import get_provider
+from app.cancellation import CancellationToken
 from app.config import settings
 from app.errors import AIFailure, AIUnavailable, ArtifactNotFound, JobNotComplete
 from app.logging import get_logger
@@ -65,7 +66,8 @@ Evidence and scope:
 
 Answer quality:
 - Give a complete, direct answer with enough detail to explain the idea, not a fragment or a restatement of the transcript.
-- For definitions, explain what the subject is and its relevant characteristics or uses when supported. For multi-part questions, address each part. Use a concise paragraph or a short list when that improves clarity; do not impose an arbitrary sentence limit.
+- For definitions, explain what the subject is and its relevant characteristics or uses when supported. For multi-part questions, address each part. Use a concise paragraph for connected prose and Markdown headings or lists when they make the answer easier to scan; do not impose an arbitrary sentence limit.
+- Preserve useful structure in the answer as Markdown inside the JSON string. If the user requests numbered points, steps, examples, or a specific number of items, put every item on its own line as a Markdown ordered list. Never run multiple list items together in one paragraph. Use bullets for unordered groups, short headings for distinct sections, and **bold** or *italics* sparingly to emphasize key terms. Use inline code for code identifiers. Do not force a list on a simple conversational answer.
 - Avoid filler and unsupported specifics. Distinguish direct evidence from interpretation.
 
 Citations and format:
@@ -481,6 +483,42 @@ def _parse_answer(raw: str) -> dict[str, Any]:
     return result
 
 
+def _preserve_inline_list_formatting(text: str) -> str:
+    """Repair numbered or bullet lists that a model packed into one paragraph."""
+    paragraphs = re.split(r"(\n\s*\n)", text.strip())
+    for index in range(0, len(paragraphs), 2):
+        block = paragraphs[index]
+        markers = list(re.finditer(r"(?<![\w.])(\d{1,2})[.)]\s+", block))
+        prefix = block[:markers[0].start()].strip() if markers else ""
+        has_list_intro = not prefix or (len(prefix) <= 100 and prefix.endswith((":", ".")))
+        if len(markers) >= 2 and has_list_intro:
+            numbers = [int(marker.group(1)) for marker in markers]
+            if numbers == list(range(1, len(numbers) + 1)):
+                items = [
+                    block[marker.end():markers[item_index + 1].start()].strip()
+                    if item_index + 1 < len(markers)
+                    else block[marker.end():].strip()
+                    for item_index, marker in enumerate(markers)
+                ]
+                formatted_items = "\n".join(f"{item_index}. {item}" for item_index, item in enumerate(items, 1))
+                paragraphs[index] = f"{prefix}\n\n{formatted_items}" if prefix else formatted_items
+                continue
+
+        bullets = list(re.finditer(r"(?<!\S)[•●]\s+", block))
+        prefix = block[:bullets[0].start()].strip() if bullets else ""
+        has_list_intro = not prefix or (len(prefix) <= 100 and prefix.endswith((":", ".")))
+        if len(bullets) >= 2 and has_list_intro:
+            items = [
+                block[marker.end():bullets[item_index + 1].start()].strip()
+                if item_index + 1 < len(bullets)
+                else block[marker.end():].strip()
+                for item_index, marker in enumerate(bullets)
+            ]
+            formatted_items = "\n".join(f"- {item}" for item in items)
+            paragraphs[index] = f"{prefix}\n\n{formatted_items}" if prefix else formatted_items
+    return "".join(paragraphs)
+
+
 def _validated_source_ids(citations: Any, answer_text: str, source_aliases: dict[str, str]) -> list[str]:
     """Recover known source IDs from common model formatting variations.
 
@@ -524,7 +562,12 @@ def _is_contextual_follow_up(question: str) -> bool:
     ))
 
 
-def answer_question(job_id: str, question: str, previous_messages: list[dict]) -> tuple[str, list[AskSource]]:
+def answer_question(
+    job_id: str,
+    question: str,
+    previous_messages: list[dict],
+    cancellation: CancellationToken | None = None,
+) -> tuple[str, list[AskSource]]:
     started = time.perf_counter()
     status = storage.read_status(job_id)
     if status.state != "completed":
@@ -579,11 +622,18 @@ def answer_question(job_id: str, question: str, previous_messages: list[dict]) -
     )
     provider = get_provider()
     generation_started = time.perf_counter()
+    if cancellation is not None:
+        cancellation.raise_if_cancelled()
+    generation_options = {
+        "max_output_tokens": settings.ASK_AI_MAX_OUTPUT_TOKENS,
+        "response_schema": ASK_AI_RESPONSE_SCHEMA,
+    }
+    if cancellation is not None:
+        generation_options["cancellation"] = cancellation
     raw = provider.generate(
         prompt,
         system=ASK_AI_SYSTEM_PROMPT,
-        max_output_tokens=settings.ASK_AI_MAX_OUTPUT_TOKENS,
-        response_schema=ASK_AI_RESPONSE_SCHEMA,
+        **generation_options,
     )
     answer = _parse_answer(raw)
     if not answer["in_scope"]:
@@ -599,8 +649,8 @@ def answer_question(job_id: str, question: str, previous_messages: list[dict]) -
         extra_context = ""
     if not isinstance(video_answer, str) or not isinstance(extra_context, str):
         raise AIFailure("Ask AI returned an unreadable answer. Please try again.")
-    video_answer = video_answer.strip()
-    extra_context = extra_context.strip()
+    video_answer = _preserve_inline_list_formatting(video_answer.strip())
+    extra_context = _preserve_inline_list_formatting(extra_context.strip())
     answer_text = "\n".join((video_answer, extra_context))
     citations = answer.get("citations", answer.get("source_ids", answer.get("sources", [])))
     cited = _validated_source_ids(citations, answer_text, source_aliases)

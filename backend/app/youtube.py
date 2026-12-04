@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import html
 import json
+import multiprocessing
 import re
+import threading
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
-from app.errors import InvalidYouTubeURL, YouTubeCaptionsUnavailable, YouTubeDownloaderUnavailable
+from app.errors import JobCancelled, InvalidYouTubeURL, YouTubeCaptionsUnavailable, YouTubeDownloaderUnavailable
 from app.logging import get_logger
 from app.schemas import Segment, TranscriptionResult
 
@@ -353,7 +355,9 @@ def _choose_caption_track(info: dict, preferred_language: str | None) -> tuple[d
     return track, language, source
 
 
-def fetch_youtube_captions(url: str, video_id: str, preferred_language: str | None = None) -> YouTubeCaptions:
+def _fetch_youtube_captions_direct(
+    url: str, video_id: str, preferred_language: str | None = None
+) -> YouTubeCaptions:
     """Read one best-matching manual caption track, then auto captions."""
     try:
         from yt_dlp import YoutubeDL
@@ -408,3 +412,79 @@ def fetch_youtube_captions(url: str, video_id: str, preferred_language: str | No
         segments=len(result.segments),
     )
     return YouTubeCaptions(result=result, title=title, video_id=video_id, caption_source=source)
+
+
+def _caption_fetch_process(connection, url: str, video_id: str, preferred_language: str | None) -> None:
+    """Run blocking yt-dlp network calls in a process that can be terminated."""
+    try:
+        captions = _fetch_youtube_captions_direct(url, video_id, preferred_language)
+        connection.send({
+            "ok": True,
+            "result": captions.result.model_dump(),
+            "title": captions.title,
+            "video_id": captions.video_id,
+            "caption_source": captions.caption_source,
+        })
+    except YouTubeDownloaderUnavailable:
+        connection.send({"ok": False, "error": "downloader_unavailable"})
+    except YouTubeCaptionsUnavailable:
+        connection.send({"ok": False, "error": "captions_unavailable"})
+    except BaseException:
+        connection.send({"ok": False, "error": "captions_unavailable"})
+    finally:
+        connection.close()
+
+
+def fetch_youtube_captions(
+    url: str,
+    video_id: str,
+    preferred_language: str | None = None,
+    cancel_event: threading.Event | None = None,
+) -> YouTubeCaptions:
+    """Fetch captions; isolate blocking network I/O when cancellation is enabled."""
+    if cancel_event is None:
+        return _fetch_youtube_captions_direct(url, video_id, preferred_language)
+    if cancel_event.is_set():
+        raise JobCancelled()
+
+    context = multiprocessing.get_context("spawn")
+    receive, send = context.Pipe(duplex=False)
+    process = context.Process(
+        target=_caption_fetch_process,
+        args=(send, url, video_id, preferred_language),
+        name=f"youtube-captions-{video_id}",
+    )
+    process.start()
+    send.close()
+    payload = None
+    try:
+        while process.is_alive():
+            if cancel_event.wait(0.1):
+                process.terminate()
+                process.join(timeout=2)
+                if process.is_alive():
+                    process.kill()
+                    process.join()
+                raise JobCancelled()
+            if receive.poll():
+                payload = receive.recv()
+                break
+        if payload is None and receive.poll(0.2):
+            payload = receive.recv()
+        process.join(timeout=1)
+    finally:
+        receive.close()
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=2)
+
+    if not payload or not payload.get("ok"):
+        if payload and payload.get("error") == "downloader_unavailable":
+            raise YouTubeDownloaderUnavailable()
+        raise YouTubeCaptionsUnavailable()
+    return YouTubeCaptions(
+        result=TranscriptionResult.model_validate(payload["result"]),
+        title=payload["title"],
+        video_id=payload["video_id"],
+        caption_source=payload["caption_source"],
+    )

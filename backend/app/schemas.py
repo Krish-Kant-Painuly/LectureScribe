@@ -7,6 +7,7 @@ belongs here.
 from __future__ import annotations
 
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -19,6 +20,7 @@ JobState = Literal[
     "generating_artifacts",
     "completed",
     "failed",
+    "cancelled",
 ]
 
 StageStatus = Literal["idle", "pending", "running", "ready", "failed"]
@@ -87,7 +89,7 @@ class JobStatus(BaseModel):
     progress: int = 0
     message: str = "Waiting to start"
     filename: str = ""
-    source_type: Literal["upload", "youtube"] = "upload"
+    source_type: Literal["upload", "audio", "youtube"] = "upload"
     youtube_video_id: str | None = None
     media_ext: str = ""
     size_bytes: int = 0
@@ -106,6 +108,7 @@ class UploadResponse(BaseModel):
     job_id: str
     state: JobState
     filename: str
+    source_type: Literal["upload", "audio"] = "upload"
 
 
 class YouTubeRequest(BaseModel):
@@ -130,8 +133,9 @@ class HealthResponse(BaseModel):
 class JobSummary(BaseModel):
     job_id: str
     filename: str
-    source_type: Literal["upload", "youtube"] = "upload"
+    source_type: Literal["upload", "audio", "youtube"] = "upload"
     youtube_video_id: str | None = None
+    media_ext: str = ""
     state: JobState
     progress: int
     created_at: str
@@ -217,6 +221,7 @@ class AccountResponse(BaseModel):
 
 class AskQuestionRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    request_id: UUID | None = None
 
     @field_validator("question")
     @classmethod

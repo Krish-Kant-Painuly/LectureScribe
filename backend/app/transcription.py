@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Callable
 
 from app.config import settings
-from app.errors import ProcessingFailure
+from app.errors import JobCancelled, ProcessingFailure
 from app.logging import get_logger
 from app.schemas import Segment, TranscriptionResult, Word
 
@@ -74,13 +74,18 @@ def transcribe(
     audio_file: Path,
     duration_hint: float = 0.0,
     on_progress: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> TranscriptionResult:
     """Transcribe normalized audio and return typed segments.
 
     Progress is derived from real segment end times against total duration, so
     it is an honest measurement rather than an invented number.
     """
+    if cancel_event and cancel_event.is_set():
+        raise JobCancelled()
     model = _load_model()
+    if cancel_event and cancel_event.is_set():
+        raise JobCancelled()
     started = time.perf_counter()
     log.info("transcription_started", model=settings.WHISPER_MODEL, file=audio_file.name)
 
@@ -104,6 +109,8 @@ def transcribe(
 
     try:
         for index, seg in enumerate(raw_segments):
+            if cancel_event and cancel_event.is_set():
+                raise JobCancelled()
             text = (seg.text or "").strip()
             words: list[Word] = []
             for word in (getattr(seg, "words", None) or []):
@@ -124,6 +131,8 @@ def transcribe(
                 parts.append(text)
             if on_progress and total > 0:
                 on_progress(min(0.99, float(seg.end) / total))
+    except JobCancelled:
+        raise
     except Exception as exc:  # noqa: BLE001 - failure mid-generator
         log.error("transcription_stream_failed", reason=type(exc).__name__)
         raise ProcessingFailure("Transcription stopped unexpectedly partway through the audio.") from exc

@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 
+from app.cancellation import CancellationToken, RequestCancelled
 from app.config import settings
 from app.errors import AIFailure, AIUnavailable
 from app.logging import get_logger
@@ -32,6 +33,7 @@ class AIProvider(ABC):
         *,
         max_output_tokens: int | None = None,
         response_schema: dict[str, Any] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> str:
         """Return generated text or raise AIFailure."""
 
@@ -55,6 +57,7 @@ class GeminiProvider(AIProvider):
         *,
         max_output_tokens: int | None = None,
         response_schema: dict[str, Any] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> str:
         started = time.perf_counter()
         url = f"{self.base_url}/models/{self.model}:generateContent"
@@ -82,6 +85,9 @@ class GeminiProvider(AIProvider):
         }
         if system:
             payload["systemInstruction"] = {"parts": [{"text": system}]}
+
+        if cancellation is not None:
+            return self._generate_cancellable(url, payload, started, output_limit, cancellation)
 
         response: httpx.Response | None = None
         max_attempts = 3
@@ -181,6 +187,102 @@ class GeminiProvider(AIProvider):
         )
         return text
 
+    def _generate_cancellable(
+        self,
+        url: str,
+        payload: dict,
+        started: float,
+        output_limit: int,
+        cancellation: CancellationToken,
+    ) -> str:
+        """Stream Ask AI output so a Stop action can close the provider request."""
+        stream_url = url.replace(":generateContent", ":streamGenerateContent") + "?alt=sse"
+        text_parts: list[str] = []
+        retry_delay: float | None = None
+        for attempt in range(3):
+            cancellation.raise_if_cancelled()
+            retry_delay = None
+            try:
+                with httpx.stream(
+                    "POST",
+                    stream_url,
+                    json=payload,
+                    headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
+                    timeout=settings.AI_TIMEOUT_SECONDS,
+                ) as response:
+                    close_response = response.close
+                    cancellation.attach_response(close_response)
+                    try:
+                        if response.status_code >= 500 and attempt < 2:
+                            retry_after = response.headers.get("Retry-After", "")
+                            try:
+                                retry_delay = min(8.0, max(0.0, float(retry_after))) if retry_after else 2**attempt + random.uniform(0, 0.5)
+                            except ValueError:
+                                retry_delay = 2**attempt + random.uniform(0, 0.5)
+                            log.warning(
+                                "gemini_retrying_transient_error",
+                                status=response.status_code,
+                                attempt=attempt + 1,
+                                max_attempts=3,
+                                retry_seconds=round(retry_delay, 2),
+                                model=self.model,
+                            )
+                        elif response.status_code >= 400:
+                            body = response.read()
+                            if response.status_code in (401, 403):
+                                raise AIUnavailable("The Gemini API key was rejected. Check GEMINI_API_KEY in backend/.env.")
+                            if response.status_code >= 500:
+                                raise AIFailure("Gemini is temporarily unavailable after several attempts. Please try again shortly.")
+                            try:
+                                error_data = json.loads(body).get("error", {})
+                                provider_message = str(error_data.get("message", "")).strip()
+                            except (json.JSONDecodeError, AttributeError, TypeError):
+                                provider_message = ""
+                            log.error("gemini_http_error", status=response.status_code, model=self.model, provider_message=provider_message[:500] or "(no error message returned)")
+                            raise AIFailure(f"The AI provider returned an error (HTTP {response.status_code}).")
+                        else:
+                            for line in response.iter_lines():
+                                cancellation.raise_if_cancelled()
+                                if not line.startswith("data:"):
+                                    continue
+                                chunk_text = line[5:].strip()
+                                if not chunk_text or chunk_text == "[DONE]":
+                                    continue
+                                try:
+                                    chunk = json.loads(chunk_text)
+                                except json.JSONDecodeError:
+                                    continue
+                                for candidate in chunk.get("candidates", []):
+                                    for part in candidate.get("content", {}).get("parts", []):
+                                        if not part.get("thought") and isinstance(part.get("text"), str):
+                                            text_parts.append(part["text"])
+                            break
+                    finally:
+                        cancellation.detach_response(close_response)
+            except RequestCancelled:
+                raise
+            except httpx.HTTPError as exc:
+                if cancellation.cancelled:
+                    raise RequestCancelled() from exc
+                raise AIFailure("Could not reach the AI provider. Check your internet connection.") from exc
+            except Exception as exc:
+                if cancellation.cancelled:
+                    raise RequestCancelled() from exc
+                raise
+
+            if retry_delay is not None:
+                if cancellation.wait(retry_delay):
+                    raise RequestCancelled()
+                continue
+            break
+
+        cancellation.raise_if_cancelled()
+        text = "".join(text_parts).strip()
+        if not text:
+            raise AIFailure("The AI provider returned no content. Please try again.")
+        log.info("gemini_generation_timing", seconds=round(time.perf_counter() - started, 3), max_output_tokens=output_limit, streaming=True)
+        return text
+
 
 class OllamaProvider(AIProvider):
     name = "ollama"
@@ -209,6 +311,7 @@ class OllamaProvider(AIProvider):
         *,
         max_output_tokens: int | None = None,
         response_schema: dict[str, Any] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> str:
         started = time.perf_counter()
         try:
@@ -216,7 +319,7 @@ class OllamaProvider(AIProvider):
                 "model": self.model,
                 "prompt": prompt,
                 "system": system or "",
-                "stream": False,
+                "stream": cancellation is not None,
                 "options": {
                     "temperature": 0.2 if max_output_tokens else 0.3,
                     **({"num_predict": max_output_tokens} if max_output_tokens else {}),
@@ -228,15 +331,66 @@ class OllamaProvider(AIProvider):
             # local models; ordinary prose generation remains unconstrained.
             if max_output_tokens:
                 payload["format"] = "json"
-            response = httpx.post(
-                f"{self.base_url}/api/generate",
-                json=payload,
-                timeout=settings.AI_TIMEOUT_SECONDS,
-            )
+            if cancellation is None:
+                response = httpx.post(
+                    f"{self.base_url}/api/generate",
+                    json=payload,
+                    timeout=settings.AI_TIMEOUT_SECONDS,
+                )
+            else:
+                response_text: list[str] = []
+                final_data: dict = {}
+                with httpx.stream(
+                    "POST",
+                    f"{self.base_url}/api/generate",
+                    json=payload,
+                    timeout=settings.AI_TIMEOUT_SECONDS,
+                ) as response:
+                    close_response = response.close
+                    cancellation.attach_response(close_response)
+                    try:
+                        cancellation.raise_if_cancelled()
+                        if response.status_code >= 400:
+                            raise AIFailure(f"Ollama returned an error (HTTP {response.status_code}).")
+                        for line in response.iter_lines():
+                            cancellation.raise_if_cancelled()
+                            if not line:
+                                continue
+                            try:
+                                data = json.loads(line)
+                            except json.JSONDecodeError:
+                                continue
+                            response_text.append(data.get("response", ""))
+                            if data.get("done"):
+                                final_data = data
+                    finally:
+                        cancellation.detach_response(close_response)
+                response_text_joined = "".join(response_text).strip()
+                if not response_text_joined:
+                    cancellation.raise_if_cancelled()
+                    raise AIFailure("Ollama returned an empty response.")
+                log.info(
+                    "ollama_generation_timing",
+                    seconds=round(time.perf_counter() - started, 3),
+                    load_seconds=round(final_data.get("load_duration", 0) / 1_000_000_000, 3),
+                    prompt_seconds=round(final_data.get("prompt_eval_duration", 0) / 1_000_000_000, 3),
+                    generation_seconds=round(final_data.get("eval_duration", 0) / 1_000_000_000, 3),
+                    prompt_tokens=final_data.get("prompt_eval_count"),
+                    generated_tokens=final_data.get("eval_count"),
+                    max_output_tokens=max_output_tokens,
+                    streaming=True,
+                )
+                return response_text_joined
         except httpx.HTTPError as exc:
+            if cancellation is not None and cancellation.cancelled:
+                raise RequestCancelled() from exc
             raise AIUnavailable(
                 "Could not reach Ollama. Is it running? Try: ollama serve"
             ) from exc
+        except Exception as exc:
+            if cancellation is not None and cancellation.cancelled:
+                raise RequestCancelled() from exc
+            raise
 
         if response.status_code >= 400:
             raise AIFailure(f"Ollama returned an error (HTTP {response.status_code}).")

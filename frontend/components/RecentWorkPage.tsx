@@ -48,7 +48,7 @@ export function RecentWorkPage({
       ) : (
         <div className="recent-page-list">
           {items.map((item) => {
-            const canDelete = item.state === "completed" || item.state === "failed";
+            const canDelete = item.state === "completed" || item.state === "failed" || item.state === "cancelled";
             return (
               <div className={`recent-page-row ${selected === item.job_id ? "selected" : ""}`} key={item.job_id}>
                 <button className="recent-page-open" type="button" onClick={() => onSelect(item)}>
